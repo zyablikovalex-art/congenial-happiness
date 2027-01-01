@@ -226,135 +226,428 @@ window.Scene3D = (function () {
     return tex;
   }
 
-  // Пять этажей, по два окна на панель. Текстура общая для всех секций.
-  function facadeTexture(lights = false) {
-    const c = document.createElement("canvas");
-    c.width = 2048; c.height = 640;
-    const g = c.getContext("2d");
-    function rect(color, x, y, w, h) {
-      g.fillStyle = color; g.fillRect(x, y, w, h);
-    }
-    rect("#786f61", 0, 0, c.width, c.height);
-    for (let floor = 0; floor < 5; floor++) {
-      for (let col = 0; col < 16; col++) {
-        const x = col * 128, y = floor * 128;
-        const r = nr(col * 23 + floor * 89);
-        rect(r > 0.6 ? "#d4cbb9" : "#cec6b6", x + 1, y + 1, 126, 126);
-        rect("#eee4d4", x + 2, y + 2, 124, 2);
-        const door = floor === 4 && col % 8 === 4;
-        const h = door ? 99 : 66;
-        rect("#655e54", x + 23, y + 24, 82, h + 6);
-        rect("#f4efe4", x + 27, y + 29, 78, h);
-        const pane = g.createLinearGradient(0, y + 32, 0, y + h + 24);
-        pane.addColorStop(0, r < 0.28 ? "#89a5bb" : "#516574");
-        pane.addColorStop(1, "#182635");
-        rect(door ? "#234443" : pane, x + 30, y + 32, 72, h - 6);
-        if (!door) {
-          rect("#e7e1d776", x + 30, y + 32, 23 * r, 60);
-          rect("#e7e1d776", x + 102 - 13 * r, y + 32, 13 * r, 60);
-          rect("#eeeade", x + 56, y + 32, 3, 60);
-          rect("#eeeade", x + 30, y + 49, 26, 3);
-          rect("#52473955", x + 24, y + 97, 82, 6);
-          rect("#fffaf1", x + 24, y + 94, 82, 3);
+  // Одна и та же раскладка проёмов в цветовой карте и вечерней маске.
+  // На лицевой стороне дома локальная ось X направлена против U текстуры.
+  function facadeTexture(lights,brick) {
+    return surface(2048,640,(g,w,h)=>{
+      let seed=brick ? 940 : 22;
+      const rand=()=>nr(++seed);
+      function rect(color,x,y,width,height) {
+        g.fillStyle=color; g.fillRect(x,y,width,height);
+      }
+      rect(lights ? "#000" : "#877e70",0,0,w,h);
+      if (!lights && brick) {
+        for(let row=0;row<160;row++) for(let i=-1;i<188;i++) {
+          const value=166+rand()*40;
+          rect('rgb('+value+','+(value-16)+','+(value-46)+')',i*11+row%2*5.5,row*4,10.4,3.55);
         }
       }
-    }
-    if (lights) {
-      rect("#000", 0, 0, c.width, c.height);
-      for (let i = 0; i < 80; i++) {
-        const x = i % 16 * 128 + 30, y = Math.floor(i / 16) * 128 + 32;
-        if (nr(i * 3.9) < 0.57 || (i >= 64 && i % 8 === 4)) continue;
-        const tint = nr(i) > 0.4 ? "#ffb459" : "#ffdd9b";
-        rect(tint,x,y,26,60); rect(tint,x+29,y,43,60);
+      for(let f=0;f<5;f++) for(let col=0;col<16;col++) {
+        const x=128*col, y=128*f, i=f*16+col;
+        const id=i+(brick ? 141 : 0);
+        const stair=col%8===4, door=stair && f===4;
+        const wide=!stair && col%4===0;
+        const k=nr(id*12.98), old=nr(id*13.4)<.24;
+        const width=stair ? 56 : wide ? 94 : 73;
+        const left=x+64-width/2, top=y+(stair ? 21 : 29);
+        const height=door ? 94 : stair ? 82 : 64;
+        if(!lights) {
+          if(!brick) {
+            const panel=g.createLinearGradient(0,y,0,y+128);
+            const base=stair ? "#978775" : ["#cfc7b3","#c2beaf","#c9c4b8","#d2cbbe"][Math.floor(k*4)];
+            panel.addColorStop(0,"#978f82"); panel.addColorStop(.09,base);
+            panel.addColorStop(.88,base); panel.addColorStop(1,"#b8b2a7");
+            rect(panel,x+1,y+1,126.5,126);
+            rect("#f6f1dc66",x+2,y+2,1.8,124);
+            for(let a=0;a<16;a++) {
+              rect("#594f4820",x+a*8,y,0.65,128);
+              rect("#fff5df26",x,y+a*8,128,.7);
+            }
+          }
+          for(let a=0;a<39;a++) {
+            const sx=x+rand()*126, sy=y+rand()*120;
+            rect("#52483b10",sx,sy,1+rand()*4,rand()*25);
+          }
+          rect("#35393251",left-6,top-5,width+12,height+11);
+          rect("#494744",left-4,top-3,width+8,height+6);
+          rect(old ? "#b5a68b" : "#e4e0d6",left-2,top,width+5,height+2);
+          if(f===4) {
+            rect("#615f58",x,y+107,128,21);
+            rect("#b3afa5",x,y+107,128,2);
+            rect("#373833",x+12,y+113,25,11);
+            for(let n=0;n<6;n++) rect("#777774",x+13+4*n,y+113,1,11);
+          }
+        }
+        if(door) {
+          if (!lights) {
+            rect("#283534",x+29,y+26,70,102);
+            rect("#405656",x+32,y+30,39,94);
+            rect("#37484a",x+73,y+30,22,94);
+            rect("#162428",x+58,y+70,8,15);
+            rect("#b0b4b1",x+61,y+73,2,9);
+            rect("#122526",x+42,y+41,23,11);
+            rect("#344449",x+103,y+43,21,30);
+            for(let n=0;n<8;n++)
+              rect(n%3 ? "#ebebe1" : "#fad38d",x+105+n%3*6,y+45+Math.floor(n/3)*9,5,8);
+          }
+          rect("#ffce88",x+49,y+14,30,4);
+          continue;
+        }
+        const on=stair || nr(id*3.1)>.57;
+        if(lights && !on) continue;
+        const pane=g.createLinearGradient(0,top,0,top+height);
+        if(lights) {
+          pane.addColorStop(0,k<.17 ? "#c4d9e7" : k<.6 ? "#ffae58" : "#ffda98");
+          pane.addColorStop(1,stair ? "#6a481e" : "#6f442b");
+        } else {
+          pane.addColorStop(0,old ? "#637179" : "#8199a7");
+          pane.addColorStop(.55,k<.38 ? "#4c5a60" : "#324958");
+          pane.addColorStop(1,"#18262d");
+        }
+        rect(pane,left+1,top+3,width-1,height-4);
+        if (!stair) {
+          const fabric=lights ? "#3d231880" : ["#c4bdb398","#bfcbd388","#c4987175","#7e888986"][id%4];
+          for(let side of [0,1]) {
+            const size=5+23*nr(id*53+side*2);
+            const edge=side ? left+width-size : left+1;
+            rect(fabric,edge,top+3,size,height-4);
+            for(let j=2;j<size;j+=4) rect("#261d212b",edge+j,top+3,1,height-4);
+          }
+          if(k>.73) for(let j=0;j<7;j++) rect("#171b2099",left+1,top+3+j*4,width-1,2);
+          if(k<.31) {
+            rect("#573f30",left+12,top+height-8,10,7);
+            for(let j=0;j<9;j++) rect("#233e2e",left+8+nr(id+j)*16,top+height-12-nr(j)*9,3,7);
+          }
+        }
+        const sash=lights ? "#000" : old ? "#ad997c" : "#e4e2d9";
+        const split=left+width*(stair ? .5 : .34);
+        rect(sash,split,top,3,height);
+        if (wide) rect(sash,left+width*.67,top,3,height);
+        if(stair || old || k>.56) rect(sash,left,top+19,stair || old ? width : width*.35,3);
+        if(!lights) {
+          rect("#13171240",left,top+2,width,5);
+          rect("#534d466b",left-4,top+height+3,width+11,6);
+          rect("#eee6d4",left-5,top+height+1,width+12,3);
+          for(let n=0;n<15;n++) rect("#433b3513",left+nr(n+id)*width,top+height+5,2,nr(7*n)*26);
+        }
       }
-    }
-    const tex = new T.CanvasTexture(c);
-    tex.encoding = T.sRGBEncoding;
-    return tex;
+      if(!lights) grain(g,w,h,24);
+    });
   }
 
   let updateFans;
   function makeYard() {
-    const yard = new T.Group();
-    const facade = new T.MeshStandardMaterial({ map: facadeTexture(), roughness: 0.82 });
-    windows = facade;
-    facade.emissiveMap = facadeTexture(true);
-    facade.emissive.setHex(0xffffff);
-    const blocks = [];
-    function box(x, y, z, w, h, d, color, yaw = 0) {
-      const obj = new T.Object3D();
-      obj.position.set(x, y, z); obj.scale.set(w, h, d); obj.rotation.y = yaw;
-      obj.updateMatrix();
-      blocks.push([obj.matrix, new T.Color(color).convertSRGBToLinear()]);
+    const yard=new T.Group();
+    windows=[false,true].map(brick=>new T.MeshStandardMaterial({
+      map:facadeTexture(false,brick),roughness:.89,
+      emissiveMap:facadeTexture(true,brick),emissive:0xffffff
+    }));
+    const blocks=[],rods=[],wheels=[],foliage=[];
+    function box(x,y,z,w,h,d,color,yaw=0) {
+      const m=new T.Matrix4().makeRotationY(yaw);
+      m.scale(new T.Vector3(w,h,d)); m.setPosition(x,y,z);
+      blocks.push([m,new T.Color(color).convertSRGBToLinear()]);
     }
-    function house(x, z, yaw) {
-      const wall = new T.Mesh(new T.BoxGeometry(48, 14.5, 11), facade);
-      wall.position.set(x, 7.25, z); wall.rotation.y = yaw;
-      wall.receiveShadow = true;
-      yard.add(wall);
-      function part(dx, y, dz, w, h, d, color) {
-        box(x + dx * Math.cos(yaw) + dz * Math.sin(yaw), y,
-          z + dz * Math.cos(yaw) - dx * Math.sin(yaw), w, h, d, color, yaw);
+    function rod(a,b,r,color,list=rods) {
+      const start=new T.Vector3(...a), delta=new T.Vector3(...b).sub(start);
+      const size=new T.Vector3(r,delta.length(),r);
+      const center=start.addScaledVector(delta,.5);
+      const q=new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),delta.normalize());
+      list.push([new T.Matrix4().compose(center,q,size),new T.Color(color).convertSRGBToLinear()]);
+    }
+
+    function house(x,z,yaw,index) {
+      const wall=new T.Mesh(new T.BoxGeometry(48,14.5,11),windows[index%2]);
+      // Торцы глухие, с той же фактурой бетона, без сжатых рядов окон.
+      const uv=wall.geometry.attributes.uv;
+      for(let i=0;i<16;i++) uv.setX(i,.002+uv.getX(i)*.005);
+      wall.position.set(x,7.25,z); wall.rotation.y=yaw;
+      wall.receiveShadow=true; yard.add(wall);
+      const c=Math.cos(yaw), s=Math.sin(yaw);
+      function part(dx,y,dz,w,h,d,color) {
+        box(x+dx*c+dz*s,y,z+dz*c-dx*s,w,h,d,color,yaw);
       }
-      part(0, 14.65, 0, 48.5, 0.32, 11.6, 0x605e59);
-      part(0, 0.18, -5.52, 48, 0.36, 0.1, 0x605e59);
-      for (const dx of [-13.5, 10.5]) {
-        part(dx, 15.3, 1, 3, 1.2, 3, 0x928b7d);
-        part(dx, 2.45, -6.3, 3.2, 0.2, 1.8, 0x536469);
-        part(dx, 0.12, -6.3, 3.4, 0.24, 2, 0x99978f);
-        part(dx + 1.8, 2, -5.56, 0.83, 0.5, 0.1, 0x165ca1);
-        for (const side of [-1, 1]) {
-          const bx = dx + side * 6;
-          for (let f = 1; f < 5; f++) {
-            const y = f * 2.9 + 0.33;
-            part(bx, y, -6, 3.25, 0.16, 1.2, 0xbeb9ad);
-            part(bx, y + 0.53, -6.54, 3.1, 0.95, 0.11,
-              [0x798e90, 0xa97759, 0xe7d9bd, 0x7f989e][Math.floor(nr(bx + f) * 4)]);
-            part(bx, y + 1.1, -6.54, 3.15, 0.07, 0.1, 0x313d44);
-            for (const s of [-1, 1])
-              part(bx + s * 1.51, y + 0.55, -6, 0.07, 1.1, 1, 0xd4cdc0);
+      part(0,14.59,0,48.48,.21,11.44,0x535354);
+      part(0,14.74,0,48.18,.16,11.21,0x89857c);
+      part(0,.19,-5.52,48,.38,.1,0x62615b);
+      for(const dx of [-22.9,-9.6,6.7,22.9]) {
+        part(dx,7.3,-5.61,.12,14.5,.13,0x767976);
+        for(let f=0;f<5;f++) part(dx,.73+2.9*f,-5.61,.16,.08,.17,0x404545);
+        part(dx,15.2,.7,1.3,1.2,1.1,0x9c9081);
+        part(dx,15.85,.7,1.6,.12,1.3,0x505150);
+      }
+      for (const dx of [-13.5,10.5]) {
+        part(dx,15.23,1,3,1.1,2.4,0x928b7d);
+        part(dx+1.1,16.9,1,.05,2.6,.05,0x464747);
+        for(let n=0;n<4;n++) part(dx+1.1,18-.16*n,1,1.3-n*.2,.04,.05,0x464747);
+        part(dx,2.52,-6.28,3.4,.15,1.8,0x455158);
+        part(dx,2.4,-6.28,3.24,.1,1.65,0xa3a59b);
+        part(dx,.11,-6.2,3.23,.22,1.55,0x949695);
+        part(dx,.05,-7.15,3.6,.1,.4,0x83827e);
+        for(const side of [-1,1]) {
+          part(dx+side*1.48,1.28,-6.96,.075,2.43,.075,0x405352);
+          const bx=dx+side*6;
+          for(let f=1;f<5;f++) {
+            const n=nr(index*97+bx*8+f*17), y=f*2.9+.29;
+            const painted=[0x69848d,0x997662,0xd1caba,0x658583,0x9eaeae][Math.floor(n*5)];
+            const glazed=n>.42, trim=n>.7 ? 0xedece2 : 0x604e40;
+            part(bx,y,-6,3.24,.16,1.25,0xc0baac);
+            part(bx,y+.54,-6.59,3.1,.98,.08,painted);
+            part(bx,y+1.06,-6.59,3.18,.065,.11,0x39464a);
+            for (const sign of [-1,1]) part(bx+sign*1.51,y+.54,-6,.08,1.02,1.08,painted);
+            if(glazed) {
+              part(bx,y+1.92,-6.57,3.06,1.68,.04,n>.7 ? 0x748c99 : 0x4e6370);
+              for (let j=-2;j<=2;j++) part(bx+j*.76,y+1.92,-6.61,.059,1.73,.062,trim);
+              part(bx,y+2.36,-6.62,3.09,.043,.07,trim);
+              part(bx,y+2.79,-6,3.23,.085,1.32,trim);
+              for(const sign of [-1,1]) part(bx+sign*1.51,y+1.93,-6,.07,1.73,1.08,0x4d6370);
+            } else {
+              for(let j=-4;j<=4;j++) part(bx+j*.33,y+.57,-6.65,.023,.93,.025,0x425257);
+              if(n<.21) {
+                part(bx-.53,y+1.09,-6.69,1.14,.18,.22,0x995137);
+                part(bx-.53,y+1.23,-6.69,1.1,.17,.23,0x487336);
+                for(let j=0;j<6;j++) part(bx-1+j*.18,y+1.35,-6.72,.1,.1,.13,0xdb584c);
+              }
+            }
           }
         }
       }
+      for(let i=0;i<7;i++) {
+        const dx=-19.5+i*6+1.5, y=3.56+2.9*Math.floor(nr(i*1.3+x)*4);
+        part(dx,y,-5.78,.76,.53,.42,0xc7c6ba);
+        part(dx-.11,y,-6,.4,.37,.025,0x737e7f);
+      }
+      const plate=surface(512,128,g=>{
+        g.fillStyle="#154987"; g.fillRect(0,0,512,128);
+        g.strokeStyle="#f1f8ff"; g.lineWidth=4;g.strokeRect(5,5,502,118);
+        g.fillStyle="#fff"; g.textAlign="center"; g.font="bold 27px sans-serif";
+        g.fillText("УЛИЦА",188,43); g.font="bold 46px sans-serif";g.fillText("ПАРКОВАЯ",188,96);
+        g.fillRect(374,6,3,114); g.font="bold 75px sans-serif";g.fillText(12+index*2,444,91);
+      });
+      const sign=new T.Mesh(new T.PlaneGeometry(2.56,.64),new T.MeshBasicMaterial({map:plate}));
+      sign.rotation.y=yaw+Math.PI;
+      sign.position.set(x+13*c-5.62*s,2.83,z-5.62*c-13*s);
+      yard.add(sign);
     }
-    const z = groundHalfZ;
-    for (const x of [-49, 0, 49]) house(x, z + 13, 0);
-    for (const side of [-1, 1]) house(side * (groundHalfX + 13), 0, side * Math.PI / 2);
-
-    // Палисадник, бордюры, скамьи и фонари.
-    box(0, 0, z + 3, 108, 0.08, 4, 0x627d38);
-    for (const dz of [1, 5]) box(0, 0.06, z + dz, 108, 0.15, 0.2, 0xbdb6a6);
-    for (let x = -36; x <= 36; x += 12) {
-      if (x === 0) continue;
-      for (const dx of [-0.85, 0.85])
-        box(x + dx, 0.44, z + 0.6, 0.09, 0.88, 0.36, 0x283336);
-      for (let i = 0; i < 3; i++)
-        box(x, 0.5 + i * 0.18, z + (i ? 0.42 : 0.15), 2.25, 0.14, i ? 0.08 : 0.55, 0xb76932);
-      box(x + 3, 2.8, z, 0.12, 5.6, 0.12, 0x37484e);
-      box(x + 3, 5.6, z - 0.5, 0.12, 0.1, 1.15, 0x37484e);
-      box(x + 3, 5.54, z - 1, 0.42, 0.15, 0.85, 0xdddcd1);
-    }
-    // Кроны из перекрывающихся групп листьев с просветами.
-    const foliage = [];
-    function tree(x, z, size) {
-      box(x, 2 * size, z, 0.28, 4 * size, 0.28, 0x564738);
-      for (let i = 0; i < 72; i++) {
-        const a = i * 2.4, r = Math.sqrt(nr(i + x)) * 2.1;
-        const dy = (nr(i + z) - 0.5) * 4;
-        const radius = (0.55 + nr(i * 5) * 0.75) * size;
-        const m = new T.Matrix4().makeRotationFromEuler(
-          new T.Euler(-nr(i) * 1.4, nr(i * 3) * Math.PI, a));
-        m.scale(new T.Vector3(radius * 2.8, radius * 2.8, 1));
-        m.setPosition(x + Math.cos(a) * r * size, (5 + dy) * size,
-          z + Math.sin(a) * r * size);
-        foliage.push([m, new T.Color(0x1d461d).lerp(new T.Color(0x81a538),
-          (dy + 2) / 6 + nr(i) * 0.3).convertSRGBToLinear()]);
+    const z=groundHalfZ;
+    house(0,z+19,0,0);
+    house(-50,z+22,0,1); house(50,z+22,0,2);
+    for(const side of [-1,1]) house(side*(groundHalfX+16),0,side*Math.PI/2,side+2);
+    // Асфальт с заплатами и просевшими швами. Свет от фонарей рисуем
+    // на земле, чтобы не считать отдельный источник света на каждый столб.
+    const paving=surface(512,512,(g,w,h)=>{
+      g.fillStyle="#777778";g.fillRect(0,0,w,h);
+      for(let i=0;i<15;i++) {
+        g.fillStyle=i%2 ? "#24242717" : "#c3b9ab17";
+        g.fillRect(nr(13*i)*394,nr(63*i)*412,34+nr(i)*61,23+nr(i+4)*83);
+        let x=nr(i*43)*512,y=nr(i*8)*512;
+        g.strokeStyle="#16181777";g.lineWidth=.85;g.beginPath();g.moveTo(x,y);
+        for(let j=0;j<20;j++) g.lineTo(x+=nr(i+j)*7,y+=nr(i-j)*14-7);
+        g.stroke();
+      }
+      grain(g,w,h,54);
+    });
+    paving.repeat.set(18,16);
+    const road=new T.Mesh(new T.PlaneGeometry(124,96),new T.MeshStandardMaterial({map:paving,roughness:.93}));
+    road.rotation.x=-Math.PI/2;road.position.y=-.008;road.receiveShadow=true;yard.add(road);
+    const grass=surface(512,512,(g,w,h)=>{
+      g.fillStyle="#728643";g.fillRect(0,0,w,h);
+      for(let i=0;i<1700;i++) {
+        g.fillStyle=i%2 ? "#283c1927" : "#d7be7822";
+        g.beginPath();g.arc(nr(i*47)*512,nr(i*3)*512,nr(i*9)**3*39,0,Math.PI*2);g.fill();
+      }
+      grain(g,w,h,62);
+    });
+    const lawnMat=new T.MeshStandardMaterial({map:grass,roughness:1});
+    function lawn(x,d,w,h) {
+      const geo=new T.PlaneGeometry(w,h), uv=geo.attributes.uv;
+      for(let i=0;i<4;i++) uv.setXY(i,uv.getX(i)*w/6,uv.getY(i)*h/6);
+      const bed=new T.Mesh(geo,lawnMat);
+      bed.position.set(x,.07,d);bed.rotation.x=-Math.PI/2;bed.receiveShadow=true;
+      yard.add(bed);
+      for(const s of [-1,1]) {
+        box(x,.06,d+s*h/2,w,.17,.13,0xb0a99b);
+        box(x+s*w/2,.06,d,.13,.17,h,0xaaa79a);
       }
     }
-    for (const x of [-39,-31,-19,-15,-6,7,18,22,32,40])
-      tree(x, z + 3, 0.78 + nr(x) * 0.55);
-    for (const s of [-1, 1])
-      for (const dz of [-16,-8,6,14]) tree(s * (groundHalfX + 3), dz, 1.1);
+    for(const [left,right] of [[-37,-14.5],[-12.5,-1.45],[1.45,9.5],[11.5,35]]) {
+      lawn((left+right)/2,z+4.1,right-left,6.4);
+      // Низкая ограда палисадника.
+      for(let i=left;i<right-.5;i+=1.85)
+        rod([i,.13,z+.9],[i,.66,z+.9],.028,0x297460);
+      for(const h of [.31,.59]) rod([left,h,z+.9],[right,h,z+.9],.024,0x32745b);
+    }
+    for(const s of [-1,1]) for(const d of [-14,13]) lawn(35*s,d,3.8,14);
+    for(const x of [-31,-21,-8,7.8,17,28]) {
+      for(const dx of [-.88,.88]) {
+        box(x+dx,.31,z+.19,.09,.57,.46,0x313d3b);
+        box(x+dx,.69,z+.38,.07,.63,.08,0x283331);
+      }
+      for(let i=0;i<4;i++) box(x,.51,z-.04+i*.125,2.2,.066,.105,0xbd7242);
+      for(let i=0;i<3;i++) box(x,.68+i*.124,z+.36,2.2,.099,.063,0xa35b37);
+      box(x-1.6,.41,z+.31,.43,.75,.42,0x1d5247);
+      box(x-1.6,.8,z+.31,.46,.058,.45,0x213b38);
+      box(x-1.6,.835,z+.31,.38,.022,.37,0x172125);
+    }
+    for(let x=-33;x<=39;x+=12) {
+      rod([x,0,z],[x,5.6,z],.068,0x485359);
+      rod([x,0,z],[x,1.08,z],.104,0x273b42);
+      rod([x,5.03,z],[x,5.61,z-1.48],.049,0x455657);
+      box(x,5.59,z-1.5,.4,.15,.78,0x596062);
+      box(x,5.51,z-1.5,.37,.056,.73,0xffedc4);
+    }
+
+    // Ветви и группы листьев используют общие буферы даже у разных пород.
+    function tuft(x,y,d,w,h,tint,seed) {
+      const m=new T.Matrix4().makeRotationFromEuler(new T.Euler(
+        (nr(seed*2)-.5)*1.8,nr(seed*7)*Math.PI,nr(seed*9)*6.28));
+      m.scale(new T.Vector3(w,h,1));m.setPosition(x,y,d);
+      foliage.push([m,tint]);
+    }
+    function tree(x,d,size,birch=false,tall=false) {
+      const id=x*8+d;
+      const trunk=birch ? 0xdedbc8 : 0x675a47;
+      const height=(tall ? 10.6 : 8.3)*size, width=(tall ? 1.53 : 2.45)*size;
+      const lean=(nr(id)-.5)*1.04;
+      for(let j=0;j<4;j++) {
+        const pos=k=>[x+lean*k/4,.04+k*height*.2,d+.08*Math.sin(k*1.6)];
+        rod(pos(j),pos(j+1),(.164-j*.031)*size,trunk);
+      }
+      if(birch) for(let j=0;j<18;j++) {
+        const t=nr(17*j+x)*.43, y=height*t;
+        const a=[x+lean*t/.8,y,d+.07*Math.sin(t*8)];
+        rod(a,[a[0],y+.02+nr(j)*.048,a[2]],(.174-.031*Math.floor(t*5))*size,0x514f47);
+      }
+      const shadow=new T.Color(birch ? 0x3a6027 : 0x1e462c);
+      const sunlit=new T.Color(birch ? 0xb7cb50 : tall ? 0x86b45c : 0x91b341);
+      for(let j=0;j<17;j++) {
+        const a=j*2.4+id, t=j/17;
+        const radius=width*(.72+nr(j+id)*.35)*Math.sqrt(1-t*t);
+        const y=height*(.39+.56*t);
+        const cx=x+radius*Math.cos(a)+lean*t, cz=d+radius*Math.sin(a);
+        const fork=[x+lean*(.27+.67*t),y-height*.15,d];
+        const tip=[cx,y,cz];
+        rod(fork,tip,(.062-.035*t)*size,birch ? 0x968e78 : 0x514534);
+        if(j<5) rod(tip,[cx+.42,y+.6,cz-.28],.022,0x514534);
+        for(let n=0;n<6;n++) {
+          const key=id+9*j+n;
+          const light=Math.min(1,.08+.48*t+.44*nr(key));
+          const tint=shadow.clone().lerp(sunlit,light).convertSRGBToLinear();
+          const scale=(1.34+.95*nr(key+31))*size;
+          const offset=.4+.53*nr(key*2);
+          tuft(cx+Math.cos(n*2.4)*offset,y+(nr(key*3)-.45)*1.85,
+            cz+Math.sin(n*2.4)*offset,scale,scale*(birch ? 1.32 : 1),tint,key);
+        }
+      }
+    }
+    for (const [x,d,s,b,t] of [
+      [-34,3,1.22,0,1],[-28,5,1.05,1],[-20,3,1.23],[-16,4,.86,1],
+      [-9.7,5.6,1.14,0,1],[-3.4,2.6,.97,1],[8.65,5,1.1],
+      [14,3,1.14,1],[19,4,1.25,0,1],[26,5,1.06],[32,3,1.1,1]
+    ]) tree(x,z+d,s,b,t);
+    for(const s of [-1,1]) for(const d of [-17,-10,8,16])
+      tree(s*35,d,1+nr(s*d)*.37,d===8 || d===-17,d===16);
+    for(let i=0;i<115;i++) {
+      const x=-35+nr(7*i)*68;
+      if(Math.abs(x)<2 || Math.abs(x+13.5)<1.5 || Math.abs(x-10.5)<1.7) continue;
+      for(let j=0;j<6;j++) {
+        const k=i*7+j;
+        tuft(x+nr(k)-.5,.45+nr(k*31)*.47,z+1.6+nr(k*3)*.65,1.22,1.18,
+          new T.Color([0x507325,0x6e8f38,0x436127][k%3]).convertSRGBToLinear(),k);
+      }
+    }
+    // Детская площадка и дворовые турники.
+    const red=0xb53c29, blue=0x286698, yellow=0xf2b934;
+    box(4.66,.08,26.24,5.55,.026,3.98,0xb79a69);
+    for(const x of [2.4,5.32]) {
+      for(const s of [-1,1]) rod([x,.1,26+s*1.24],[x,2.77,26],.064,blue);
+      rod([x,1.02,25.19],[x,1.02,26.81],.04,red);
+    }
+    rod([2.23,2.74,26],[5.49,2.74,26],.073,yellow);
+    for(const x of [3.18,4.52]) {
+      for(const s of [-1,1]) rod([x+s*.3,.56,26],[x+s*.3,2.72,26],.024,0x474846);
+      box(x,.53,26,.76,.09,.38,red);
+    }
+    for(const s of [-1,1]) {
+      box(6.5+s*.76,.23,26.86,.11,.31,1.62,blue);
+      box(6.5,.23,26.86+s*.76,1.5,.31,.11,yellow);
+    }
+    box(6.5,.21,26.86,1.4,.15,1.4,0xe3c68a);
+    // Лесенка-дуга.
+    for(let i=0;i<=12;i++) {
+      const point=(k,s)=>[-6.72+1.67*Math.cos(k*Math.PI/12),.09+1.82*Math.sin(k*Math.PI/12),26.2+s*.54];
+      for(const s of [-1,1]) if(i) rod(point(i-1,s),point(i,s),.056,red);
+      rod(point(i,-1),point(i,1),.041,i%2 ? blue : yellow);
+    }
+    for(const s of [-1,1]) {
+      for(let j=0;j<4;j++) {
+        const d=-3+j*2,h=2.57-j*.28;
+        rod([35*s,0,d],[35*s,h+.13,d],.07,blue);
+        if(j<3) rod([35*s,h,d],[35*s,h,d+2],.039,yellow);
+      }
+    }
+
+    // Кузова и стёкла с наклонными стойками. Общая геометрия на весь двор.
+    const cabins=[], contacts=[], pools=[];
+    const falloff=surface(128,128,g=>{
+      const gradient=g.createRadialGradient(64,64,0,64,64,64);
+      gradient.addColorStop(0,"#fff");
+      gradient.addColorStop(.52,"#ffffffbc");
+      gradient.addColorStop(1,"#ffffff00");
+      g.fillStyle=gradient;g.fillRect(0,0,128,128);
+    });
+    function patch(list,x,d,yaw,w,h) {
+      const m=new T.Matrix4().makeRotationY(yaw);
+      m.scale(new T.Vector3(w,1,h));m.setPosition(x,.007,d);
+      list.push([m,new T.Color(0xffffff)]);
+    }
+    function car(x,d,yaw,paint,wagon) {
+      const c=Math.cos(yaw),s=Math.sin(yaw);
+      const point=(u,y,v)=>[x+u*c+v*s,y,d-u*s+v*c];
+      const panel=(u,y,v,w,h,l,color)=>box(...point(u,y,v),w,h,l,color,yaw);
+      patch(contacts,x,d,yaw,6.45,3.38);
+      const top=wagon ? 1.59 : 1.42, length=wagon ? 3.17 : 2.71;
+      const center=wagon ? -.43 : -.16;
+      panel(0,.63,0,4.18,.59,1.73,paint);
+      panel(0,.34,0,4.08,.12,1.65,0x25282b);
+      panel(center,top,0,length*.68,.075,1.44,paint);
+      const glass=new T.Matrix4().makeRotationY(yaw);
+      glass.scale(new T.Vector3(length,top-.9,1.68));glass.setPosition(...point(center,(top+.9)/2,0));
+      cabins.push([glass,new T.Color(0x394857).convertSRGBToLinear()]);
+      for(const a of [-1,1]) {
+        panel(2.1*a,.44,0,.09,.13,1.68,0x303138);
+        panel(2.1*a,.61,0,.052,.118,.52,0xe8e8d9);
+        rod(point(center,.91,.84*a),point(center,top,.71*a),.066,0x222326);
+        panel(.89,.99,.9*a,.18,.12,.19,paint);
+        for(const b of [-1,1]) {
+          rod(point(center+length*.5*b,.92,.84*a),point(center+length*.34*b,top,.71*a),.053,paint);
+          panel(2.1*a,.76,b*.61,.045,.18,.42,a>0 ? 0xfff5cc : 0xb61e16);
+          rod(point(a*1.34,.31,b*.69),point(a*1.34,.31,b*.91),.318,0x181a1d,wheels);
+          rod(point(a*1.34,.31,b*.91),point(a*1.34,.31,b*.93),.191,0x969da0,wheels);
+        }
+      }
+    }
+    const paints=[0x963735,0xc0c5c6,0x304866,0xf0eee4,0x314d47,0x39383f];
+    [-24,-18,-6,5,16,21].forEach((x,i)=>car(x,30.23+nr(x)*.37,i%2*Math.PI+.05*nr(i),paints[i],i%3===1));
+    for(const s of [-1,1]) [-15,-5,2,15].forEach((d,i)=>
+      car(38.54*s,d,Math.PI*.5*s+.08*nr(d),paints[i+1+s],i===2));
+    const glassGeo=new T.BoxGeometry(), vertices=glassGeo.attributes.position;
+    for(let i=0;i<vertices.count;i++) if(vertices.getY(i)>0)
+      vertices.setXYZ(i,vertices.getX(i)*.68,.5,vertices.getZ(i)*.84);
+    glassGeo.computeVertexNormals();
+    batch(glassGeo,mat(0xffffff,.26),cabins);
+
+    for(let x=-33;x<=39;x+=12) patch(pools,x,z-.66,0,8,4.2);
+    function groundMarks(list,color,blending) {
+      const material=new T.MeshBasicMaterial({color,map:falloff,transparent:true,
+        opacity:.76,depthWrite:false,blending});
+      const mesh=batch(new T.PlaneGeometry().rotateX(-Math.PI/2),material,list);
+      mesh.castShadow=mesh.receiveShadow=false;
+      return mesh;
+    }
+    groundMarks(contacts,0x151723,T.NormalBlending);
+    lamps.push(groundMarks(pools,0x564424,T.AdditiveBlending));
+
     function batch(geometry, material, list) {
       const mesh = new T.InstancedMesh(geometry, material, list.length);
       list.forEach(([matrix, color], i) => {
@@ -365,6 +658,8 @@ window.Scene3D = (function () {
       return mesh;
     }
     batch(new T.BoxGeometry(), mat(0xffffff, 0.62), blocks);
+    batch(new T.CylinderGeometry(.9,1,1,6,1,true),mat(0xffffff,.84),rods);
+    if(wheels.length) batch(new T.CylinderGeometry(1,1,1,14),mat(0xffffff,.78),wheels);
     // Соседи у ограды. Один инстансный меш на всю группу, при голе
     // двигаются только руки зрителей.
     const fans = [], arms = [];
@@ -412,24 +707,36 @@ window.Scene3D = (function () {
       spectators.instanceMatrix.needsUpdate = true;
     };
     updateFans(0, false);
-    const leaves = document.createElement("canvas");
-    leaves.width = leaves.height = 128;
-    const ctx = leaves.getContext("2d");
-    for (let i = 0; i < 650; i++) {
-      const a = i * 2.4, r = nr(i) * 59;
-      const v = 125 + Math.floor(nr(i + 9) * 130);
-      ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.beginPath();
-      ctx.ellipse(64 + r * Math.cos(a), 64 + r * Math.sin(a), 5, 2.5, a, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    const leafMat = new T.MeshLambertMaterial({
-      map: new T.CanvasTexture(leaves), alphaTest: 0.38, side: T.DoubleSide
+    // Разреженные веточки с полупрозрачными просветами по краям кроны.
+    const leaves=surface(256,256,g=>{
+      const twig=(x,y,a,l,weight)=>{
+        const X=x+l*Math.cos(a),Y=y+l*Math.sin(a);
+        g.strokeStyle="#736855";g.lineWidth=weight;
+        g.beginPath();g.moveTo(x,y);g.lineTo(X,Y);g.stroke();
+        return [X,Y];
+      };
+      for(let i=0;i<16;i++) {
+        const a=i*2.4, length=52+nr(i)*57;
+        const [x,y]=twig(128,128,a,length,1.8);
+        for(let j=0;j<9;j++) {
+          const angle=a+(j%2 ? .72 : -.72);
+          const t=.32+.68*j/8;
+          const [u,v]=twig(128+(x-128)*t,128+(y-128)*t,angle,12+nr(i+j)*12,1);
+          for(let n=0;n<9;n++) {
+            const k=i*100+j*10+n;
+            const c=125+Math.floor(nr(k*17)*130);
+            g.fillStyle='rgb('+c+','+c+','+(c-16)+')';
+            g.beginPath();
+            g.ellipse(u+(nr(k)-.5)*26,v+(nr(k*9)-.5)*26,4+nr(k+1)*4,2.8+nr(k)*2,angle+n*1.3,0,Math.PI*2);
+            g.fill();
+          }
+        }
+      }
     });
-    const trees = batch(new T.PlaneGeometry(), leafMat, foliage);
-    // В r128 глубина для полупрозрачных крон требует явной альфа-маски.
-    trees.customDepthMaterial = new T.MeshDepthMaterial({
-      depthPacking: T.RGBADepthPacking, map: leafMat.map, alphaTest: leafMat.alphaTest
+    const leafMat=new T.MeshLambertMaterial({map:leaves,alphaTest:.39,side:T.DoubleSide});
+    const trees=batch(new T.PlaneGeometry(),leafMat,foliage);
+    trees.customDepthMaterial=new T.MeshDepthMaterial({
+      depthPacking:T.RGBADepthPacking,map:leaves,alphaTest:leafMat.alphaTest
     });
     return yard;
   }
@@ -700,9 +1007,12 @@ window.Scene3D = (function () {
     fill.color.setHex(t.fill); fill.intensity = t.ambient;
     sun.color.setHex(t.sun); sun.intensity = t.lux;
     sun.position.fromArray(t.angle);
-    windows.emissiveIntensity = t.windows;
+    for (const facade of windows) {
+      facade.emissiveIntensity=t.windows;
+      facade.color.setHex(index===2 ? 0x48536d : 0xffffff);
+    }
     for (const lamp of lamps) lamp.material.opacity = index === 2 ? 1 : index * 0.45;
-    windows.color.setHex(index === 2 ? 0x354163 : 0xffffff);
+
     for (const flood of floods) {
       flood.visible = index === 2;
       flood.intensity = 2.35;
