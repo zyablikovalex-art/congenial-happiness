@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 71;
+const APP_VERSION = 72;
 
 /* =========================================================================
    Футбол 5 на 5 — 3D (Three.js), альбомная ориентация.
@@ -1947,6 +1947,7 @@ function separatePlayers() {
    Голы / вбрасывание
    ========================================================================= */
 function kickoffReset(kickTeam) {
+  resetReferee();
   decision=null;
   actionQueue.length = 0;
   remote.queue.length = 0;
@@ -2042,6 +2043,7 @@ function updateBallInNet(dt) {
 }
 
 function stepCelebrate(dt) {
+  trackPlay(dt);
   updateBallInNet(dt);
   for (const p of players) {
     if (p.dive) { advanceDive(p,dt); continue; }
@@ -2147,6 +2149,7 @@ function applyAction(a, team) {
 
 function step(dt) {
   if (decision) { stepRestart(dt); return; }
+  trackPlay(dt);
   if (manualHoldOf[0] > 0) manualHoldOf[0] -= dt;
   if (manualHoldOf[1] > 0) manualHoldOf[1] -= dt;
   if (restartMsgT > 0) restartMsgT -= dt;
@@ -2245,6 +2248,8 @@ function step(dt) {
 // Два соседних такта для плавной отрисовки и на экранах быстрее 60 Гц.
 function rememberPose() {
   prevCamX = camX; prevCamZ = camZ;
+  referee.prevX=referee.x; referee.prevZ=referee.z; referee.prevPhase=referee.runPhase;
+  referee.prevYaw=Math.atan2(referee.dirx,referee.dirz);
   for (const p of players) {
     p.prevX = p.x; p.prevZ = p.z; p.prevPhase = p.runPhase;
     p.prevYaw = Math.atan2(p.dirx,p.dirz);
@@ -2319,7 +2324,7 @@ function maybeSendSnapshot(dt) {
       p.kickT>0 ? [p.kickSide,p.kickPower,p.kickX,p.kickZ,p.kickDX,p.kickDZ] : null,
       p.tackle, p.brace, r1(p.contact), p.fall, p.off, p.yellow
     ]));
-  a.push(decision);
+  a.push([r1(referee.x),r1(referee.z),r1(referee.runPhase),referee.dirx,referee.dirz],decision);
   Net.send({ t: "s", a });
 }
 
@@ -2366,6 +2371,14 @@ function applySnapshot(a) {
     ball.evx = ball.evz = 0;
   }
 
+  const ref=a.at(-2);
+  if (Array.isArray(ref) && ref.length===5 && typeof ref[0]==="number") {
+    const o=referee;
+    o.evx=good && o.tx!=null ? (ref[0]-o.tx)/dtSnap : 0;
+    o.evz=good && o.tz!=null ? (ref[1]-o.tz)/dtSnap : 0;
+    [o.tx,o.tz,o.netPhase,o.dirx,o.dirz]=ref;
+    if (!good) { o.x=o.tx; o.z=o.tz; o.runPhase=o.netPhase; }
+  }
   let k = 14;
   for (const p of players) {
     const nx = a[k++], nz = a[k++];
@@ -2419,7 +2432,7 @@ function smoothToTargets(dt) {
   const decay = Math.exp(-3 * dt);   // экстраполяция затухает, если пакеты пропали
   const own = activeOf[myTeam];
 
-  for (const p of players) {
+  for (const p of [...players,referee]) {
     if (p.tx == null) continue;
     p.evx = (p.evx || 0) * decay; p.evz = (p.evz || 0) * decay;
     p.tx += p.evx * dt; p.tz += p.evz * dt;
@@ -2615,7 +2628,7 @@ function draw(dt) {
     }
   }
   const alpha = state === "playing" && netMode !== "guest" ? clamp(accumulator / SIM_DT, 0, 1) : 1;
-  Scene3D.render({ guide, alpha,
+  Scene3D.render({ guide, alpha, referee, decision, card:visibleCard(decision),
     players, ball, camX: prevCamX + (camX - prevCamX) * alpha,
     camZ: prevCamZ + (camZ - prevCamZ) * alpha, active, state,
     introT,
@@ -2725,6 +2738,14 @@ function walkOn(p, t) {
 }
 
 function updateWalkOn(dt) {
+  const u=clamp((introT-.45)/6.7,0,1);
+  const v=6*u*(1-u)/6.7;
+  const path=u*u*(3-2*u);
+  referee.x=PITCH_L/2-115*path*path;
+  referee.z=PITCH_W+32-(PITCH_W/2-238)*path;
+  referee.vx=-230*path*v; referee.vz=-(PITCH_W/2-238)*v;
+  referee.dirx=Math.sin(.4*path); referee.dirz=-Math.cos(.4*path);
+  advanceStride(referee,hyp(referee.vx,referee.vz),dt);
   for (const p of players) {
     walkOn(p, introT);
     advanceStride(p, hyp(p.vx, p.vz), dt);

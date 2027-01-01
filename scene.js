@@ -545,7 +545,7 @@ window.Scene3D = (function () {
   }
 
   function showGuide(gs) {
-    focusMarker.visible = !!gs.active && gs.state === "playing" && !gs.celebrating;
+    focusMarker.visible = !!gs.active && gs.state === "playing" && !gs.celebrating && (!gs.decision || gs.decision.ready);
     if (focusMarker.visible) {
       const p = gs.active;
       focusMarker.position.set((lerp(p.prevX ?? p.x,p.x,gs.alpha) - L / 2) * S, 2.29 + 0.06 * Math.sin(sceneTime * 5), (lerp(p.prevZ ?? p.z,p.z,gs.alpha) - W / 2) * S);
@@ -816,6 +816,15 @@ window.Scene3D = (function () {
     ctx.fillText(number, 256, 175);
     ctx.font = "bold 27px sans-serif";
     ctx.fillText("МОСКВА", 256, 49);
+    if (kit.official) {
+      ctx.fillStyle="#b6f53e"; ctx.fillRect(0,0,512,256);
+      ctx.fillStyle="#16222d";
+      ctx.fillRect(21,62,47,37); ctx.fillRect(445,62,47,37);
+      ctx.fillRect(0,23,512,6);
+      ctx.fillStyle="#f1f5f7"; ctx.fillRect(455,67,26,26);
+      ctx.fillStyle="#182233"; ctx.font="bold 44px sans-serif";
+      ctx.fillText("СУДЬЯ",256,112);
+    }
     const map = new T.CanvasTexture(canvas);
     map.encoding = T.sRGBEncoding;
     const profile = [
@@ -839,9 +848,9 @@ window.Scene3D = (function () {
   }
 
   const HIP = 0.88, THIGH = 0.413, SHIN = 0.398;
-  function makePlayer({ team, isGK, id }) {
+  function makePlayer({ team, isGK, id, official }) {
     const skin = [0xcb8d65, 0xf2bd94, 0x94583c, 0xe9a777, 0x77412e][id % 5];
-    const kit = isGK ? COL.gk[team] : COL.team[team];
+    const kit = official ? {official,shirt:0xb6f53e,shorts:0x151d27,socks:0x18202b} : isGK ? COL.gk[team] : COL.team[team];
     const g = new T.Group();
     g.rotation.order = "YXZ";   // сперва разворот по Y, потом наклон по X
     const parts = {};
@@ -861,7 +870,7 @@ window.Scene3D = (function () {
     g.add(ring); parts.ring = ring;
 
     const boot = [0x18202d,0xf5ebd7,0xf78a29,0x151720,0xb4e442][id%5];
-    const trim = isGK ? kit.shorts : 0xf6f6ed;
+    const trim = official ? 0x222c32 : isGK ? kit.shorts : 0xf6f6ed;
     const hips = geometryBuilder(g);
     hips.section(kit.shorts,[[HIP-.107,.05,.058],[HIP-.04,.168,.104],[HIP+.028,.19,.127,-.008],[HIP+.115,.166,.117]]);
     hips.finish();
@@ -939,6 +948,18 @@ window.Scene3D = (function () {
       return sh;
     }
     parts.armL = arm(-1); parts.armR = arm(1);
+    if (official) {
+      const dark=new T.MeshStandardMaterial({color:0x172333});
+      const watch=new T.Mesh(new T.CylinderGeometry(.046,.046,.054,12),dark);
+      watch.position.y=-.236; parts.armL.userData.elbow.add(watch);
+      const whistle=parts.whistle=new T.Mesh(new T.BoxGeometry(.045,.037,.075),dark);
+      whistle.position.set(0,.085,.133); parts.head.add(whistle);
+      const card=parts.card=new T.Mesh(new T.BoxGeometry(.137,.207,.012),
+        new T.MeshBasicMaterial({color:0xffdf00}));
+      card.geometry.translate(0,.092,0);
+      card.visible=whistle.visible=false;
+      parts.armR.userData.palm.add(card);
+    }
     g.scale.set(0.96 + nr(id+13)*0.11, isGK ? 1.04 : 0.96+nr(id+9)*0.065, 1);
     g.userData.parts = parts;
     return g;
@@ -1566,6 +1587,7 @@ window.Scene3D = (function () {
 
   function updatePlayer(g, p, active, playing, cheering, dt, charge, intro, alpha, ball) {
     const parts = g.userData.parts;
+    if (p.official) parts.armL.rotation.y=parts.armR.rotation.y=0;
     if (parts.fallYaw!=null) {
       g.rotation.set(0,parts.fallYaw,0,"YXZ");
       parts.fallYaw=null;
@@ -1763,12 +1785,129 @@ window.Scene3D = (function () {
     parts.ring.visible = playing && active === p;
   }
 
+  // Жесты накладываются после расчёта шага, не затрагивая опору ног.
+  function gesture(arm,angle,spread,bend,weight) {
+    arm.rotation.x=lerp(arm.rotation.x,angle,weight);
+    arm.rotation.z=lerp(arm.rotation.z,spread,weight);
+    const elbow=arm.userData.elbow;
+    elbow.rotation.x=lerp(elbow.rotation.x,bend,weight);
+  }
+
+  function officiate(g,gs) {
+    const b=g.userData.parts, r=gs.decision, o=gs.referee;
+    const stopped=r && !r.ready;
+    const t=stopped ? r.t : -1;
+    const s=stopped ? r.signal ?? -1 : -1;
+    const whistle=smooth(t/.12)*(1-smooth((t-.36)/.21));
+    gesture(b.armL,-.78,-.32,-2.35,whistle);
+    b.whistle.visible=whistle>.6;
+    b.card.visible=!!gs.card && s<r.duration-.14;
+    const target=stopped ? gs.players[r.player] : gs.ball;
+    const angle=Math.atan2(target.x-o.x,target.z-o.z)-g.rotation.y;
+    b.head.rotation.y=clampAngle(angle)*.8;
+    b.head.rotation.x+=.12*whistle;
+    if (!stopped || s<0) return;
+    const end=1-smooth((s-r.duration+.43)/.39);
+    const emphasis=smooth(s/.26)*end;
+    b.upper.rotation.y+=.21*emphasis;
+    if (r.card) {
+      // К карману, затем вверх. При удалении после предупреждения достаём вторую карточку.
+      const second=r.card==="second";
+      const swap=second ? smooth((s-1.04)/.28)*(1-smooth((s-1.48)/.25)) : 0;
+      const raise=smooth((s-.27)/.36)*(1-swap)*end;
+      gesture(b.armR,-.19,-.45,-2.32,emphasis);
+      gesture(b.armR,-3.02,.16,-.16,raise);
+      gesture(b.armL,-.28,-.38,-.58,emphasis);
+      b.head.rotation.x+=.23*(emphasis-raise);
+      b.upper.rotation.z+=.08*raise;
+      if (b.card.visible) {
+        b.card.material.color.setHex(gs.card==="yellow" ? 0xffdf00 : 0xff1828);
+        // Плоскость карточки развёрнута к камере, основание остаётся в ладони.
+        b.card.parent.getWorldQuaternion(b.card.quaternion).invert();
+        b.card.rotateZ(-.11);
+        b.card.scale.setScalar(.68+.32*raise);
+      }
+    } else {
+      // Направление штрафного или отметка пенальти.
+      const dir=r.team ? -1 : 1;
+      const hand=dir*Math.cos(g.rotation.y)>0 ? b.armR : b.armL;
+      const vector=new T.Vector3(dir,r.penalty ? -.5 : .12,0);
+      if (r.penalty) vector.set(((r.team ? 448 : L-448)-o.x)*S,-1.2,(W/2-o.z)*S);
+      vector.normalize().applyQuaternion(b.upper.getWorldQuaternion(new T.Quaternion()).invert());
+      hand.quaternion.slerp(new T.Quaternion().setFromUnitVectors(new T.Vector3(0,-1,0),vector),emphasis);
+      hand.userData.elbow.rotation.x*=1-emphasis;
+    }
+  }
+
+  function clampAngle(a) {
+    return Math.max(-1,Math.min(1,Math.atan2(Math.sin(a),Math.cos(a))));
+  }
+
+  function reactToFoul(g,p,gs) {
+    const r=gs.decision;
+    if (!r || r.ready || p.isGK || p.tackle || p.fall) return;
+    const b=g.userData.parts, s=r.signal ?? -1;
+    const distance=Math.hypot(p.x-r.x,p.z-r.z);
+    const guilty=p.id===r.player, hurt=p.id===r.taker;
+    if (!guilty && !hurt && distance>375) return;
+    const facing=Math.atan2(gs.referee.x-p.x,gs.referee.z-p.z)-g.rotation.y;
+    const finish=1-smooth((s-r.duration+.52)/.47);
+    const start=guilty ? (r.slide ? .78 : .35) : hurt ? r.recovered ?? .22 : .39+.04*p.id;
+    const w=smooth((r.t-start)/.35)*finish;
+    b.head.rotation.y=lerp(b.head.rotation.y,clampAngle(facing),w);
+    if (guilty) {
+      const dismissal=r.card==="red" || r.card==="second";
+      const resigned=smooth((s-(r.card==="second" ? 1.78 : .78))/.47);
+      const argue=w*(1-resigned);
+      const wave=Math.sin(r.t*7);
+      gesture(b.armL,-.73+.16*wave,-.87,-.93, argue);
+      gesture(b.armR,-.57-.13*wave,.9,-1.03, argue);
+      b.head.rotation.y+=.27*Math.sin(r.t*11)*argue;
+      b.head.rotation.x+=w*resigned*(dismissal ? .67 : .32);
+      b.upper.rotation.x+=w*resigned*(dismissal ? .31 : .12);
+      if (dismissal) gesture(b.armR,-1.6,.4,-1.12,w*resigned);
+    } else if (hurt) {
+      gesture(b.armL,-1.42,-.57,-.46,w);
+      gesture(b.armR,-.32,.56,-.92,w);
+      b.upper.rotation.y+=w*.29;
+    } else {
+      const appeal=w*(1-smooth((r.t-1.48)/.65));
+      if (p.team===r.team) gesture(b.armR,-2.63,.37,-.34,appeal);
+      else {
+        gesture(b.armL,.24,-.62,-1.1,w);
+        gesture(b.armR,.24,.62,-1.1,w);
+        b.head.rotation.y+=.24*Math.sin(r.t*8)*w;
+      }
+    }
+  }
+
+  function incidentCamera(gs) {
+    const r=gs.decision;
+    if (!r || r.ready) return;
+    const o=gs.referee, q=gs.players[r.player];
+    const s=r.signal ?? -1;
+    const close=smooth((r.t-.08)/.76)*(1-smooth((s-r.duration+.52)/.52));
+    const gap=Math.hypot(o.x-q.x,o.z-q.z)*S;
+    const arrived=1-smooth((gap-2.7)/6);
+    const x=(lerp(r.x,(o.x+q.x)/2,arrived)-L/2)*S;
+    const z=(lerp(r.z,(o.z+q.z)/2,arrived)-W/2)*S;
+    const focus=new T.Vector3(x,1.24,z);
+    const eye=new T.Vector3(x,lerp(8,2.38,arrived),z-lerp(11,5.25,arrived));
+    // У ближнего борта смотрим изнутри поля, чтобы ограждение не закрыло жест.
+    if (r.z<330) eye.z=z+(z-eye.z);
+    const aim=new T.Vector3();
+    camera.getWorldDirection(aim);
+    aim.multiplyScalar(camera.position.distanceTo(focus)).add(camera.position);
+    camera.position.lerp(eye,close);
+    camera.lookAt(aim.lerp(focus,close));
+  }
+
   // ---- Кадр ----
   function render(gs, dt) {
     if (!renderer) return;
     if (gs.state === "menu" && menuDrawn) return;
     sceneTime += dt;
-    if (!playerMeshes.length) buildPlayers(gs.players);
+    if (!playerMeshes.length) buildPlayers([...gs.players,gs.referee]);
 
     const intro = gs.state === "intro";
     const open = intro ? smooth((gs.introT - 0.22) / 0.96) * (1 - smooth((gs.introT - 4.42) / 1.05)) : 0;
@@ -1789,11 +1928,16 @@ window.Scene3D = (function () {
       return;
     }
     menuDrawn = false;
+    const official=playerMeshes[gs.referee.id];
+    updatePlayer(official,gs.referee,null,false,false,dt,null,intro,gs.alpha,gs.ball);
+    officiate(official,gs);
     for (const p of gs.players) {
       playerMeshes[p.id].visible=!p.off;
       if (p.off) continue;
       updatePlayer(playerMeshes[p.id], p, gs.active, gs.state === "playing",
                    gs.celebrating && p.team === gs.celebrateTeam, dt, gs.guide?.charge, intro, gs.alpha, gs.ball);
+      if (gs.decision && !gs.decision.ready) playerMeshes[p.id].userData.parts.ring.visible=false;
+      reactToFoul(playerMeshes[p.id],p,gs);
     }
 
     // Мяч
@@ -1849,6 +1993,7 @@ window.Scene3D = (function () {
     const zoom = cameraZoom;
     camera.position.set(fx, camY * zoom, lookZ + (cz - lookZ) * zoom);
     camera.lookAt(fx, CAM_LOOK_Y, lookZ);
+    incidentCamera(gs);
 
     renderer.render(scene, camera);
   }

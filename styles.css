@@ -887,3 +887,8 @@ button#startBtn:active { transform: scale(0.96); }
   #overlay .card { padding: 10px 16px; }
   #overlay .hint { margin-top: 6px; font-size: 11px; }
 }
+body.incident #referee:not([hidden]) {
+  left: 16px; top: auto; bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: none; text-align: left;
+}
+body.incident #gamepad, body.incident #radar { visibility: hidden; }
