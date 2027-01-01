@@ -1398,7 +1398,7 @@ window.Scene3D = (function () {
       let lift = run*(0.095+0.36*pace)*heel;
       let pitch = run*(0.3+0.94*pace)*heel;
       if (carry && u<stance) front = lerp(front,Math.min(reach,0.15+0.19*pace)-length*u,run);
-      const planted = u<stance && speed>12 && !p.strike;
+      const planted = u<stance && speed>12 && (!p.strike || p.strike.chasing);
       if (planted) {
         if (!f.planted || u<f.phase || Math.hypot(g.position.x-f.x,g.position.z-f.z)>0.84) {
           const offset = (side+f.leg.position.x)*g.scale.x;
@@ -1416,7 +1416,7 @@ window.Scene3D = (function () {
       // Приём внутренней стороной и короткий толчок носком перед опорой.
       if (carry) {
         const trap = f.sign===parts.trapFoot ? smooth(parts.trap/0.045)*(1-smooth((parts.trap-0.055)/0.115)) : 0;
-        const contact = 1-smooth((1-u)/0.14);
+        const contact = (1-smooth((1-u)/0.14))*(1-smooth((ballZ-.72)/.16));
         const idle = (1-run)*(f.sign*ballX>=0 ? 1 : 0);
         const touch = Math.max(contact*run,trap,idle);
         const target = Math.min(.39,Math.max(-.24,ballZ-.331));
@@ -1426,7 +1426,7 @@ window.Scene3D = (function () {
         pitch = lerp(pitch,-0.06,touch);
         twist = lerp(twist,f.sign*trap*.48,touch);
       }
-      const wind = p.strike;
+      const wind = p.strike?.chasing ? null : p.strike;
       if (wind && f.sign===wind.side) {
         const u = 1-wind.left/wind.duration;
         const back = Math.sin(Math.PI*u);

@@ -15,7 +15,7 @@
       const x = p.dirx, z = p.dirz;
       moveActor(p,i<110 ? 1 : -1,0,speed,SIM_DT);
       p.controlT += SIM_DT;
-      glueBall(SIM_DT);
+      if (ball.owner) controlBall(SIM_DT); else updateFreeBall(SIM_DT);
       rotation = Math.max(rotation,Math.abs(Math.atan2(p.dirx*z-p.dirz*x,p.dirx*x+p.dirz*z)));
       if (i>=40 && i<110) {
         near = Math.min(near,dist(p,ball));
@@ -25,6 +25,46 @@
     check(near<34 && far>near+6,"touch and release");
     check(rotation<0.23 && p.dirx<-.99 && p.vx<0,"controlled U-turn");
   }
+  // Изолированный коридор. Проверяем прокат независимо от решений ИИ.
+  function runOut(speed) {
+    kickoffReset(0);
+    p.runPhase = 0;
+    let peak = 0;
+    for (let i=0; i<120; i++) {
+      moveActor(p,1,0,speed,SIM_DT);
+      controlBall(SIM_DT);
+      if (ball.owner!==p) throw Error("lost on straight run");
+      peak = Math.max(peak,dist(p,ball));
+    }
+    return peak;
+  }
+  const jog = runOut(SPEED);
+  for (let i=0; i<40; i++) {
+    moveActor(p,0,0,SPEED,SIM_DT);
+    controlBall(SIM_DT);
+  }
+  check(ball.owner===p && hyp(ball.vx,ball.vz)<1,"trap on stop");
+  check(runOut(SPRINT)>jog+16 && dist(p,ball)>CTRL_R,"long sprint touch");
+  const free = {...ball};
+  for (let i=0; i<15 && ball.owner; i++) {
+    advanceFlight(free,SIM_DT);
+    moveActor(p,-1,0,SPRINT,SIM_DT);
+    controlBall(SIM_DT);
+  }
+  check(!ball.owner && ball.vx>0 && dist(ball,free)<1e-5,"inertia on lost turn");
+  resolvePossession(SIM_DT);
+  check(!ball.owner,"no instant recovery");
+  runOut(SPRINT);
+  const marker = players.find(q=>q.team!==p.team && !q.isGK);
+  marker.x = ball.x+15; marker.z = ball.z;
+  resolvePossession(SIM_DT);
+  check(ball.owner===marker,"intercept exposed ball");
+  runOut(SPRINT);
+  prepareStrike(p,"shoot",0.7);
+  check(p.strike.chasing,"close gap before winding up");
+  for (let i=0; i<90 && p.strike; i++) step(SIM_DT);
+  check(p.kickT>0 && hyp(p.kickX-p.x,p.kickZ-p.z)<CTRL_R,"shot within reach");
+
   for (const type of ["pass","lob","shoot"]) {
     kickoffReset(0);
     prepareStrike(p,type,0.6);
