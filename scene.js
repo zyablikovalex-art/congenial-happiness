@@ -15,11 +15,11 @@ window.Scene3D = (function () {
   // Настройки камеры (меняются из UI). angle — наклон к горизонту (0..90),
   // height — высота камеры в единицах сцены. Дистанция выводится из них.
   // Камера едет за мячом; высота задаёт, сколько площадки видно за раз.
-  const camCfg = { angle: 35, height: 14 };
+  const camCfg = { angle: 30, height: 14 };
   // Смотрим почти на сам мяч, а не поверх голов — иначе он висит в нижней
   // трети кадра.
   const CAM_LOOK_Y = 0.3;      // высота точки, на которую смотрит камера в игре
-  const CAM_LOOK_INTRO = 3.0;  // на заставке смотрим выше — видно калитку и сетку
+  const CAM_LOOK_INTRO = 6.2;  // на заставке смотрим выше — видно калитку и сетку
   const CAM_AHEAD = 1.0;       // фокус чуть впереди мяча
   const CAM_MAX_DIST = 70;  // ограничение на очень пологих углах
   const BALL_R = 0.14;      // радиус мяча в единицах сцены (чисто визуальный)
@@ -62,7 +62,7 @@ window.Scene3D = (function () {
 
   function nr(n) { const x = Math.sin(n) * 43758.5453; return x - Math.floor(x); }
   function mat(color, rough) {
-    return new T.MeshStandardMaterial({ color, roughness: rough == null ? 0.85 : rough, metalness: 0.0 });
+    return new T.MeshStandardMaterial({ color: new T.Color(color).convertSRGBToLinear(), roughness: rough == null ? 0.85 : rough, metalness: 0.0 });
   }
 
   /* Контур коробки: скруглённый прямоугольник в мировых координатах, обход по
@@ -100,79 +100,68 @@ window.Scene3D = (function () {
     return (x < CORNER_R * 0.1 || x > L - CORNER_R * 0.1) && Math.abs(z - W / 2) < GOAL_HALF;
   }
 
-  /* Мел на асфальте: классики, солнышко, каракули. Рисуем поверх асфальта,
-     но под разметкой — линии поля наносят краской, они ярче и сверху. */
-  function drawChalk(g, px, py, lx) {
-    const chalk = (a) => `rgba(238,240,235,${a})`;
-    const M = 46.86;                       // мировых единиц в метре
-
-    // Классики: лесенка клеток, местами парные, сверху «небо»
-    function hopscotch(x0, z0, cell) {
-      const rows = [[0], [0], [0], [-1, 1], [0], [-1, 1], [0]];
-      g.lineWidth = Math.max(1.5, lx(4));
-      g.strokeStyle = chalk(0.5);
-      g.font = `${Math.round(lx(cell * 0.5))}px sans-serif`;
-      g.fillStyle = chalk(0.42);
-      let n = 1;
-      rows.forEach((row, r) => {
-        row.forEach((c) => {
-          const cx = x0 + c * cell, cz = z0 + r * cell;
-          g.strokeRect(px(cx - cell / 2), py(cz - cell / 2), lx(cell), py(cz + cell / 2) - py(cz - cell / 2));
-          g.fillText(String(n++), px(cx) - lx(cell * 0.1), py(cz) + lx(cell * 0.16));
-        });
-      });
-      // «небо» — полукруг сверху
-      const topZ = z0 + rows.length * cell;
-      g.beginPath();
-      for (let i = 0; i <= 20; i++) {
-        const a = Math.PI + (i / 20) * Math.PI;
-        const xx = x0 + Math.cos(a) * cell, zz = topZ - cell / 2 + Math.sin(a) * -cell;
-        i ? g.lineTo(px(xx), py(zz)) : g.moveTo(px(xx), py(zz));
+  // Несколько масштабов шума: пятна роста, следы стрижки и отдельные стебли.
+  function turf(g, width, height, mx, my) {
+    g.fillStyle = "#798282";
+    g.fillRect(0, 0, width, height);
+    g.save();
+    g.beginPath();
+    boxOutline(0, 16, 1).forEach(([x, z]) =>
+      g.lineTo(mx + x / L * (width - 2 * mx), my + z / W * (height - 2 * my)));
+    g.closePath();
+    g.clip();
+    const stripe = (width - 2 * mx) / 14;
+    for (let i = 0; i < 14; i++) {
+      const x = mx + stripe * i;
+      const grad = g.createLinearGradient(x, 0, x + stripe, 0);
+      grad.addColorStop(0, i % 2 ? "#417f42" : "#32713c");
+      grad.addColorStop(1, i % 2 ? "#407c40" : "#36763c");
+      g.fillStyle = grad;
+      g.fillRect(x, my, stripe + 1, height - 2 * my);
+    }
+    const noise = document.createElement("canvas");
+    for (const size of [32, 128, 512, 2048]) {
+      noise.width = size; noise.height = size / 2;
+      const ctx = noise.getContext("2d");
+      const data = ctx.createImageData(size, size / 2);
+      for (let i = 0; i < data.data.length; i += 4) {
+        const v = Math.random() * 255;
+        data.data.set([v, v, v * 0.8, 255], i);
       }
+      ctx.putImageData(data, 0, 0);
+      g.globalCompositeOperation = "overlay";
+      g.globalAlpha = size === 2048 ? 0.25 : 0.077;
+      g.drawImage(noise, 0, 0, width, height);
+    }
+    g.restore();
+  }
+
+  // Повторяемая мелкая фактура сохраняет детали при приближении камеры.
+  function grassMaterial() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 512;
+    const g = c.getContext("2d");
+    g.fillStyle = "#888";
+    g.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 52000; i++) {
+      const x = Math.random() * 512, y = Math.random() * 512;
+      g.strokeStyle = Math.random() < 0.5 ? "#17171799" : "#ffffff99";
+      g.beginPath(); g.moveTo(x, y);
+      g.lineTo(x + Math.random() * 6 - 3, y - 1 - Math.random() * 6);
       g.stroke();
     }
-
-    // Солнышко с лучами
-    function sun(x0, z0, r) {
-      g.strokeStyle = chalk(0.42);
-      g.lineWidth = Math.max(1.5, lx(4));
-      g.beginPath();
-      for (let i = 0; i <= 24; i++) {
-        const a = (i / 24) * Math.PI * 2;
-        const xx = x0 + Math.cos(a) * r, zz = z0 + Math.sin(a) * r;
-        i ? g.lineTo(px(xx), py(zz)) : g.moveTo(px(xx), py(zz));
-      }
-      g.stroke();
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        g.beginPath();
-        g.moveTo(px(x0 + Math.cos(a) * r * 1.25), py(z0 + Math.sin(a) * r * 1.25));
-        g.lineTo(px(x0 + Math.cos(a) * r * 1.8), py(z0 + Math.sin(a) * r * 1.8));
-        g.stroke();
-      }
-    }
-
-    // Каракули — просто ломаные линии
-    function scribble(x0, z0, seed) {
-      g.strokeStyle = chalk(0.3);
-      g.lineWidth = Math.max(1, lx(3));
-      g.beginPath();
-      let x = x0, z = z0;
-      g.moveTo(px(x), py(z));
-      for (let k = 0; k < 9; k++) {
-        x += (nr(seed + k * 1.7) - 0.5) * M * 2.4;
-        z += (nr(seed + k * 3.1 + 9) - 0.5) * M * 1.8;
-        g.lineTo(px(x), py(z));
-      }
-      g.stroke();
-    }
-
-    hopscotch(L * 0.14, W * 0.10, M * 0.85);
-    hopscotch(L * 0.87, W * 0.72, M * 0.8);
-    sun(L * 0.72, W * 0.11, M * 1.1);
-    scribble(L * 0.34, W * 0.90, 3.3);
-    scribble(L * 0.55, W * 0.06, 7.9);
-    scribble(L * 0.06, W * 0.62, 12.4);
+    const detail = new T.CanvasTexture(c);
+    detail.wrapS = detail.wrapT = T.RepeatWrapping;
+    detail.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const material = new T.MeshStandardMaterial({ map: pitchTexture(), roughness: 0.68 });
+    material.onBeforeCompile = shader => {
+      shader.uniforms.blades = { value: detail };
+      shader.fragmentShader = "uniform sampler2D blades;\n" + shader.fragmentShader.replace(
+        "#include <map_fragment>", `#include <map_fragment>
+        float grain = texture2D(blades, vUv * vec2(20.,13.)).r - 0.5;
+        diffuseColor.rgb *= 1.0 + grain * 0.96;`);
+    };
+    return material;
   }
 
   // ---- Текстура покрытия (вид сверху) ----
@@ -215,34 +204,7 @@ window.Scene3D = (function () {
       g.beginPath(); g.ellipse(px(x), py(z), lx(r), lz(r), 0, 0, Math.PI * 2); g.fill();
     };
 
-    // Двор заасфальтирован целиком; коробка чуть светлее — по ней ходят.
-    g.fillStyle = "#3a3d42"; g.fillRect(0, 0, TW, TH);
-    g.fillStyle = "#4a4e54";
-    g.beginPath();
-    boxOutline(0, 10, 1).forEach(([x, z], i) => (i ? g.lineTo(px(x), py(z)) : g.moveTo(px(x), py(z))));
-    g.closePath(); g.fill();
-    // Зернистость асфальта и редкие тёмные заплатки
-    for (let i = 0; i < 14000; i++) {
-      const x = nr(i * 1.7) * TW, y = nr(i * 3.3 + 5) * TH;
-      const v = nr(i * 5.9);
-      g.fillStyle = v > 0.55 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.06)";
-      g.fillRect(x, y, 2 + (v > 0.9 ? 2 : 0), 2);
-    }
-    for (let i = 0; i < 22; i++) {
-      const x = nr(i * 11.3) * TW, y = nr(i * 7.7 + 3) * TH;
-      g.fillStyle = "rgba(0,0,0,0.07)";
-      g.beginPath(); g.ellipse(x, y, 30 + nr(i * 2.2) * 70, 18 + nr(i * 3.1) * 40, 0, 0, Math.PI * 2); g.fill();
-    }
-    // Трещины
-    g.strokeStyle = "rgba(0,0,0,0.13)"; g.lineWidth = 2;
-    for (let i = 0; i < 14; i++) {
-      let x = nr(i * 4.4) * TW, y = nr(i * 6.1) * TH;
-      g.beginPath(); g.moveTo(x, y);
-      for (let k = 0; k < 7; k++) { x += (nr(i * 9 + k) - 0.5) * 90; y += (nr(i * 13 + k) - 0.5) * 60; g.lineTo(x, y); }
-      g.stroke();
-    }
-    drawChalk(g, px, py, lx);
-
+    turf(g, TW, TH, Mx, My);
     g.strokeStyle = "rgba(255,255,255,0.9)";
     g.lineWidth = Math.max(2, lx(LINE_W));
     g.lineJoin = "round";
@@ -274,111 +236,155 @@ window.Scene3D = (function () {
     return tex;
   }
 
-  /* ---- Двор: панельные пятиэтажки по периметру ----
-     Фасад — одна процедурная текстура: панельные швы, ряды окон, часть
-     светится. На каждый дом свой клон с повтором под его размер, чтобы окно
-     всюду было одного размера. */
-  const MET = 46.86 * S;              // единиц сцены в одном метре
-
+  // Пять этажей, по два окна на панель. Текстура общая для всех секций.
   function facadeTexture() {
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 256;    // 1 плитка = 1 этаж x 2 окна
+    c.width = 2048; c.height = 640;
     const g = c.getContext("2d");
-    g.fillStyle = "#b9b2a4"; g.fillRect(0, 0, 256, 256);
-    // панельные швы
-    g.strokeStyle = "rgba(0,0,0,0.16)"; g.lineWidth = 3;
-    g.beginPath(); g.moveTo(0, 2); g.lineTo(256, 2); g.moveTo(0, 254); g.lineTo(256, 254);
-    g.moveTo(2, 0); g.lineTo(2, 256); g.moveTo(128, 0); g.lineTo(128, 256); g.stroke();
-    // лёгкая грязь на панелях
-    for (let i = 0; i < 500; i++) {
-      g.fillStyle = nr(i * 3.7) > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)";
-      g.fillRect(nr(i * 1.9) * 256, nr(i * 5.3) * 256, 4, 4);
+    function rect(color, x, y, w, h) {
+      g.fillStyle = color; g.fillRect(x, y, w, h);
     }
-    // два окна на плитку
-    for (let k = 0; k < 2; k++) {
-      const x = 26 + k * 128, y = 54, w = 76, h = 118;
-      g.fillStyle = "#3d4750"; g.fillRect(x - 5, y - 5, w + 10, h + 10);   // откос
-      const lit = nr(k * 7.1 + 2) > 0.72;
-      g.fillStyle = lit ? "#f2d99a" : "#2b333c";
-      g.fillRect(x, y, w, h);
-      g.strokeStyle = "rgba(255,255,255,0.5)"; g.lineWidth = 4;
-      g.beginPath(); g.moveTo(x + w / 2, y); g.lineTo(x + w / 2, y + h);
-      g.moveTo(x, y + h * 0.42); g.lineTo(x + w, y + h * 0.42); g.stroke();
+    rect("#786f61", 0, 0, c.width, c.height);
+    for (let floor = 0; floor < 5; floor++) {
+      for (let col = 0; col < 16; col++) {
+        const x = col * 128, y = floor * 128;
+        const r = nr(col * 23 + floor * 89);
+        rect(r > 0.6 ? "#d4cbb9" : "#cec6b6", x + 1, y + 1, 126, 126);
+        rect("#eee4d4", x + 2, y + 2, 124, 2);
+        const door = floor === 4 && col % 8 === 4;
+        const h = door ? 99 : 66;
+        rect("#655e54", x + 23, y + 24, 82, h + 6);
+        rect("#f4efe4", x + 27, y + 29, 78, h);
+        const pane = g.createLinearGradient(0, y + 32, 0, y + h + 24);
+        pane.addColorStop(0, r < 0.28 ? "#89a5bb" : "#516574");
+        pane.addColorStop(1, "#182635");
+        rect(door ? "#234443" : pane, x + 30, y + 32, 72, h - 6);
+        if (!door) {
+          rect("#e7e1d776", x + 30, y + 32, 23 * r, 60);
+          rect("#e7e1d776", x + 102 - 13 * r, y + 32, 13 * r, 60);
+          rect("#eeeade", x + 56, y + 32, 3, 60);
+          rect("#eeeade", x + 30, y + 49, 26, 3);
+          rect("#52473955", x + 24, y + 97, 82, 6);
+          rect("#fffaf1", x + 24, y + 94, 82, 3);
+        }
+      }
     }
-    const t = new T.CanvasTexture(c);
-    t.wrapS = t.wrapT = T.RepeatWrapping;
-    t.encoding = T.sRGBEncoding;
-    return t;
-  }
-
-  function makeHouses() {
-    const grp = new T.Group();
-    const base = facadeTexture();
-    const roofMat = mat(0x5f646b, 1);
-    const FLOORS = 5, FLOOR_H = 2.9 * MET;
-    const H = FLOORS * FLOOR_H;
-
-    // Дом: коробка с фасадом + плоская крыша с парапетом
-    function house(cx, cz, lenM, depthM, yaw, tint) {
-      const len = lenM * MET, dep = depthM * MET;
-      const tex = base.clone();
-      tex.needsUpdate = true;
-      tex.repeat.set(Math.max(2, Math.round(lenM / 5.2)), FLOORS);
-      const wall = new T.MeshStandardMaterial({ map: tex, roughness: 0.95, color: tint });
-      const m = new T.Mesh(new T.BoxGeometry(len, H, dep), wall);
-      m.position.set(cx, H / 2, cz); m.rotation.y = yaw;
-      grp.add(m);
-      const roof = new T.Mesh(new T.BoxGeometry(len + 0.4, 0.5 * MET, dep + 0.4), roofMat);
-      roof.position.set(cx, H + 0.25 * MET, cz); roof.rotation.y = yaw;
-      grp.add(roof);
-    }
-
-    /* Камера смотрит вниз под 35°, а верх кадра при этом на 10° ниже
-       горизонта — значит видно только то, что заметно ниже камеры. Поэтому
-       дома стоят вплотную за ограждением: так в кадр попадают их нижние
-       этажи. Отодвинь их дальше — и они уйдут выше верхней кромки. */
-    const fx = groundHalfX, fz = groundHalfZ;
-    const GAP = 6 * MET;
-    // дальняя сторона — сплошная линия домов, её видно всегда
-    house(-fx * 0.72, fz + GAP, 46, 12, 0, 0xd8cfbe);
-    house(-fx * 0.03, fz + GAP + 2 * MET, 44, 12, 0, 0xc8c6bb);
-    house(fx * 0.68, fz + GAP, 46, 12, 0, 0xd2c7b4);
-    // торцы за воротами
-    house(-fx - GAP, -fz * 0.2, 44, 12, Math.PI / 2, 0xcdc9bd);
-    house(-fx - GAP - 2 * MET, fz * 0.75, 34, 12, Math.PI / 2, 0xd6ccba);
-    house(fx + GAP, fz * 0.25, 46, 12, Math.PI / 2, 0xcfc6b6);
-    house(fx + GAP + 2 * MET, -fz * 0.7, 34, 12, Math.PI / 2, 0xc9c4b6);
-    // С ближней стороны домов нет: камера стоит там же и смотрит от них,
-    // так что они всегда за спиной — только геометрия впустую.
-    return grp;
-  }
-
-  // Дерево: ствол и две шапки листвы
-  function makeTree(x, z, scale) {
-    const g = new T.Group();
-    const trunk = new T.Mesh(new T.CylinderGeometry(0.16 * MET, 0.22 * MET, 3 * MET, 6), mat(0x5b4632, 1));
-    trunk.position.y = 1.5 * MET; g.add(trunk);
-    const c1 = new T.Mesh(new T.SphereGeometry(1.7 * MET, 8, 6), mat(0x2f6b32, 1));
-    c1.position.y = 4.2 * MET; g.add(c1);
-    const c2 = new T.Mesh(new T.SphereGeometry(1.25 * MET, 8, 6), mat(0x37793a, 1));
-    c2.position.set(0.6 * MET, 5.4 * MET, -0.3 * MET); g.add(c2);
-    g.position.set(x, 0, z); g.scale.setScalar(scale);
-    return g;
+    const tex = new T.CanvasTexture(c);
+    tex.encoding = T.sRGBEncoding;
+    return tex;
   }
 
   function makeYard() {
-    const grp = new T.Group();
-    grp.add(makeHouses());
-    const fx = groundHalfX, fz = groundHalfZ;
-    const spots = [
-      // На дальней стороне деревьев нет: в этой полосе кадра должны быть дома,
-      // а дерево того же роста, что видимая часть дома, просто закрывает его.
-      [-fx - 2.5 * MET, fz * 0.5, 1.0], [-fx - 3 * MET, -fz * 0.55, 0.9],
-      [fx + 2.5 * MET, -fz * 0.45, 0.95], [fx + 3 * MET, fz * 0.6, 1.05],
-      // с ближней стороны тоже пусто — она за камерой
-    ];
-    spots.forEach(([x, z, s]) => grp.add(makeTree(x, z, s)));
-    return grp;
+    const yard = new T.Group();
+    const facade = new T.MeshStandardMaterial({ map: facadeTexture(), roughness: 0.82 });
+    const blocks = [];
+    function box(x, y, z, w, h, d, color, yaw = 0) {
+      const obj = new T.Object3D();
+      obj.position.set(x, y, z); obj.scale.set(w, h, d); obj.rotation.y = yaw;
+      obj.updateMatrix();
+      blocks.push([obj.matrix, new T.Color(color).convertSRGBToLinear()]);
+    }
+    function house(x, z, yaw) {
+      const wall = new T.Mesh(new T.BoxGeometry(48, 14.5, 11), facade);
+      wall.position.set(x, 7.25, z); wall.rotation.y = yaw;
+      wall.receiveShadow = true;
+      yard.add(wall);
+      function part(dx, y, dz, w, h, d, color) {
+        box(x + dx * Math.cos(yaw) + dz * Math.sin(yaw), y,
+          z + dz * Math.cos(yaw) - dx * Math.sin(yaw), w, h, d, color, yaw);
+      }
+      part(0, 14.65, 0, 48.5, 0.32, 11.6, 0x605e59);
+      part(0, 0.18, -5.52, 48, 0.36, 0.1, 0x605e59);
+      for (const dx of [-13.5, 10.5]) {
+        part(dx, 15.3, 1, 3, 1.2, 3, 0x928b7d);
+        part(dx, 2.45, -6.3, 3.2, 0.2, 1.8, 0x536469);
+        part(dx, 0.12, -6.3, 3.4, 0.24, 2, 0x99978f);
+        part(dx + 1.8, 2, -5.56, 0.83, 0.5, 0.1, 0x165ca1);
+        for (const side of [-1, 1]) {
+          const bx = dx + side * 6;
+          for (let f = 1; f < 5; f++) {
+            const y = f * 2.9 + 0.33;
+            part(bx, y, -6, 3.25, 0.16, 1.2, 0xbeb9ad);
+            part(bx, y + 0.53, -6.54, 3.1, 0.95, 0.11,
+              [0x798e90, 0xa97759, 0xe7d9bd, 0x7f989e][Math.floor(nr(bx + f) * 4)]);
+            part(bx, y + 1.1, -6.54, 3.15, 0.07, 0.1, 0x313d44);
+            for (const s of [-1, 1])
+              part(bx + s * 1.51, y + 0.55, -6, 0.07, 1.1, 1, 0xd4cdc0);
+          }
+        }
+      }
+    }
+    const z = groundHalfZ;
+    for (const x of [-49, 0, 49]) house(x, z + 13, 0);
+    for (const side of [-1, 1]) house(side * (groundHalfX + 13), 0, side * Math.PI / 2);
+
+    // Палисадник, бордюры, скамьи и фонари.
+    box(0, 0, z + 3, 108, 0.08, 4, 0x627d38);
+    for (const dz of [1, 5]) box(0, 0.06, z + dz, 108, 0.15, 0.2, 0xbdb6a6);
+    for (let x = -36; x <= 36; x += 12) {
+      for (const dx of [-0.85, 0.85])
+        box(x + dx, 0.44, z + 0.6, 0.09, 0.88, 0.36, 0x283336);
+      for (let i = 0; i < 3; i++)
+        box(x, 0.5 + i * 0.18, z + (i ? 0.42 : 0.15), 2.25, 0.14, i ? 0.08 : 0.55, 0xb76932);
+      box(x + 3, 2.8, z, 0.12, 5.6, 0.12, 0x37484e);
+      box(x + 3, 5.6, z - 0.5, 0.12, 0.1, 1.15, 0x37484e);
+      box(x + 3, 5.54, z - 1, 0.42, 0.15, 0.85, 0xdddcd1);
+    }
+    for (let i = -9; i <= 9; i++) {
+      const x = halfL * i / 10, h = fenceTopY(L / 2 + x / S);
+      box(x, h / 2, halfW + 0.05, 0.09, h, 0.09, 0x263e48);
+    }
+    // Кроны из перекрывающихся групп листьев с просветами.
+    const foliage = [];
+    function tree(x, z, size) {
+      box(x, 2 * size, z, 0.28, 4 * size, 0.28, 0x564738);
+      for (let i = 0; i < 72; i++) {
+        const a = i * 2.4, r = Math.sqrt(nr(i + x)) * 2.1;
+        const dy = (nr(i + z) - 0.5) * 4;
+        const radius = (0.55 + nr(i * 5) * 0.75) * size;
+        const m = new T.Matrix4().makeRotationFromEuler(
+          new T.Euler(-nr(i) * 1.4, nr(i * 3) * Math.PI, a));
+        m.scale(new T.Vector3(radius * 2.8, radius * 2.8, 1));
+        m.setPosition(x + Math.cos(a) * r * size, (5 + dy) * size,
+          z + Math.sin(a) * r * size);
+        foliage.push([m, new T.Color(0x1d461d).lerp(new T.Color(0x81a538),
+          (dy + 2) / 6 + nr(i) * 0.3).convertSRGBToLinear()]);
+      }
+    }
+    for (const x of [-39,-31,-19,-15,-6,7,18,22,32,40])
+      tree(x, z + 3, 0.78 + nr(x) * 0.55);
+    for (const s of [-1, 1])
+      for (const dz of [-16,-8,6,14]) tree(s * (groundHalfX + 3), dz, 1.1);
+    function batch(geometry, material, list) {
+      const mesh = new T.InstancedMesh(geometry, material, list.length);
+      list.forEach(([matrix, color], i) => {
+        mesh.setMatrixAt(i, matrix); mesh.setColorAt(i, color);
+      });
+      mesh.castShadow = mesh.receiveShadow = true;
+      yard.add(mesh);
+      return mesh;
+    }
+    batch(new T.BoxGeometry(), mat(0xffffff, 0.62), blocks);
+    const leaves = document.createElement("canvas");
+    leaves.width = leaves.height = 128;
+    const ctx = leaves.getContext("2d");
+    for (let i = 0; i < 650; i++) {
+      const a = i * 2.4, r = nr(i) * 59;
+      const v = 125 + Math.floor(nr(i + 9) * 130);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.beginPath();
+      ctx.ellipse(64 + r * Math.cos(a), 64 + r * Math.sin(a), 5, 2.5, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const leafMat = new T.MeshLambertMaterial({
+      map: new T.CanvasTexture(leaves), alphaTest: 0.38, side: T.DoubleSide
+    });
+    const trees = batch(new T.PlaneGeometry(), leafMat, foliage);
+    // В r128 глубина для полупрозрачных крон требует явной альфа-маски.
+    trees.customDepthMaterial = new T.MeshDepthMaterial({
+      depthPacking: T.RGBADepthPacking, map: leafMat.map, alphaTest: leafMat.alphaTest
+    });
+    return yard;
   }
 
   function fenceTexture() {
@@ -433,9 +439,9 @@ window.Scene3D = (function () {
     const pts = boxOutline(0, 14, 6);
     const hTop = BOARD_H * S, rail = hTop * 0.85;
     grp.add(new T.Mesh(wallStrip(pts, () => 0, () => rail, { skipMouth: true }),
-      new T.MeshStandardMaterial({ color: 0x2f6fae, roughness: 0.8, side: T.DoubleSide })));
+      new T.MeshStandardMaterial({ color: 0x071c28, roughness: 0.8, side: T.DoubleSide })));
     grp.add(new T.Mesh(wallStrip(pts, () => rail, () => hTop, { skipMouth: true }),
-      new T.MeshStandardMaterial({ color: 0xe8eef5, roughness: 0.6, side: T.DoubleSide })));
+      new T.MeshStandardMaterial({ color: 0x77919a, roughness: 0.6, side: T.DoubleSide })));
     return grp;
   }
 
@@ -498,9 +504,9 @@ window.Scene3D = (function () {
     const HIP = 0.72, THIGH = 0.36, SHIN = 0.34, TORSO = 0.52;
     const shoulderY = HIP + TORSO;
 
-    // Тень-блоб
-    const shadow = new T.Mesh(new T.CircleGeometry(0.34, 14),
-      new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28 }));
+    // Контактная тень под ногами
+    const shadow = new T.Mesh(new T.CircleGeometry(0.26, 14),
+      new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.17 }));
     shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.012;
     g.add(shadow);
 
@@ -527,27 +533,30 @@ window.Scene3D = (function () {
     parts.legR = R1.hip; parts.kneeR = R1.knee;
 
     // Шорты
-    const shorts = new T.Mesh(new T.BoxGeometry(0.4, 0.24, 0.28), mat(kit.shorts));
+    const shorts = cyl(0.19, 0.225, 0.24, kit.shorts);
+    shorts.scale.z = 0.72;
     shorts.position.y = HIP + 0.04; g.add(shorts);
 
     // Торс (футболка)
-    const torso = new T.Mesh(new T.BoxGeometry(0.42, TORSO, 0.26), mat(kit.shirt));
+    const torso = cyl(0.245, 0.19, TORSO, kit.shirt);
+    torso.scale.z = 0.65;
     torso.position.y = HIP + TORSO / 2 + 0.06; g.add(torso);
     // небольшие «плечи»
-    const shoulders = new T.Mesh(new T.BoxGeometry(0.5, 0.14, 0.28), mat(kit.shirt));
+    const shoulders = new T.Mesh(new T.SphereGeometry(1, 12, 8), mat(kit.shirt));
+    shoulders.scale.set(0.29, 0.105, 0.16);
     shoulders.position.y = shoulderY + 0.02; g.add(shoulders);
 
     // Руки
     function arm(sx) {
       const sh = new T.Group(); sh.position.set(sx, shoulderY + 0.02, 0);
-      const up = cyl(0.055, 0.05, 0.3, kit.shirt); up.position.y = -0.15; sh.add(up);
+      const up = cyl(0.078, 0.055, 0.3, kit.shirt); up.position.y = -0.15; sh.add(up);
       const elbow = new T.Group(); elbow.position.y = -0.3;
       const fore = cyl(0.05, 0.045, 0.28, COL.skin); fore.position.y = -0.14; elbow.add(fore);
       sh.add(elbow);
       g.add(sh);
       return sh;
     }
-    parts.armL = arm(-0.3); parts.armR = arm(0.3);
+    parts.armL = arm(-0.245); parts.armR = arm(0.245);
 
     // Шея + голова
     const neck = cyl(0.05, 0.05, 0.08, COL.skin); neck.position.y = shoulderY + 0.12; g.add(neck);
@@ -776,18 +785,23 @@ window.Scene3D = (function () {
     renderer.outputEncoding = T.sRGBEncoding;
 
     scene = new T.Scene();
-    scene.background = new T.Color(0x74a9dc);
-    scene.fog = new T.Fog(0x74a9dc, 70, 160);
+    scene.background = new T.Color(0xc1def6);
+    scene.fog = new T.Fog(0xc1def6, 30, 115);
 
     camera = new T.PerspectiveCamera(50, 1, 0.1, 300);
 
-    // Свет
-    // Отражённый снизу свет — от асфальта, а не от травы: с зелёным оттенком
-    // фасады домов уходили в грязно-зелёный. Солнце перенесено на сторону
-    // камеры, иначе дальний ряд домов всегда стоял к нам теневой стеной.
-    scene.add(new T.HemisphereLight(0xbfd9ff, 0x54565c, 1.05));
-    const sun = new T.DirectionalLight(0xfff3e0, 0.8);
-    sun.position.set(7, 15, -9);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    scene.add(new T.HemisphereLight(0xd0e5ff, 0x978773, 0.84));
+    const sun = new T.DirectionalLight(0xffe5bf, 1.32);
+    sun.position.set(45, 37, -22);
+    sun.castShadow = true;
+    const size = renderer.capabilities.isWebGL2 && !matchMedia("(pointer: coarse)").matches ? 2048 : 1024;
+    sun.shadow.mapSize.set(size, size);
+    Object.assign(sun.shadow.camera, { left: -44, right: 44, top: 44, bottom: -44, near: 1, far: 130 });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.normalBias = 0.025;
+    sun.shadow.bias = -0.00015;
     scene.add(sun);
 
     // Тёмная база под всем + газон с разметкой (шире поля на RUNOFF с каждой стороны)
@@ -795,8 +809,9 @@ window.Scene3D = (function () {
     base.rotation.x = -Math.PI / 2; base.position.y = -0.02; scene.add(base);
 
     const pitch = new T.Mesh(new T.PlaneGeometry(groundHalfX * 2, groundHalfZ * 2),
-      new T.MeshStandardMaterial({ map: pitchTexture(), roughness: 0.95 }));
+      grassMaterial());
     pitch.rotation.x = -Math.PI / 2;
+    pitch.receiveShadow = base.receiveShadow = true;
     scene.add(pitch);
 
     scene.add(makeYard());
@@ -813,10 +828,15 @@ window.Scene3D = (function () {
     ballShadow.rotation.x = -Math.PI / 2; ballShadow.position.y = 0.012;
     ballGroup.add(ballShadow); ballGroup.userData.shadow = ballShadow;
     ballMesh = new T.Mesh(new T.SphereGeometry(BALL_R, 16, 12),
-      new T.MeshStandardMaterial({ map: ballTexture(), roughness: 0.55 }));
+      new T.MeshStandardMaterial({ map: ballTexture(), roughness: 0.32 }));
     ballGroup.add(ballMesh);
     scene.add(ballGroup);
 
+    scene.traverse(obj => {
+      if (obj.isMesh && obj.material.isMeshStandardMaterial && obj !== base && obj !== pitch) {
+        obj.castShadow = obj.receiveShadow = true;
+      }
+    });
     initFireworks();
     resize();
   }
@@ -824,6 +844,9 @@ window.Scene3D = (function () {
   function buildPlayers(players) {
     for (const p of players) {
       const g = makePlayer(p.team, p.isGK);
+      g.traverse(obj => {
+        if (obj.isMesh && obj.material.isMeshStandardMaterial) obj.castShadow = true;
+      });
       playerMeshes[p.id] = g;
       scene.add(g);
     }
