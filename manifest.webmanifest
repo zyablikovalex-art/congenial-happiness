@@ -1,14 +1,14 @@
 {
-  "name": "Мини-Футбол",
+  "name": "Поле чудес",
   "short_name": "Футбол",
-  "description": "Аркадный мини-футбол 1 на 1 против ИИ.",
+  "description": "Дворовый футбол 5 на 5 против ИИ или по сети.",
   "start_url": "./",
   "scope": "./",
   "id": "./",
   "display": "fullscreen",
   "orientation": "landscape",
-  "background_color": "#06371c",
-  "theme_color": "#0b7a3b",
+  "background_color": "#07151b",
+  "theme_color": "#07151b",
   "icons": [
     {
       "src": "./icons/icon-192.png",

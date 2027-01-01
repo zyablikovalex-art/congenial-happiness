@@ -1,10 +1,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-<meta name="theme-color" content="#0b7a3b" />
+<meta name="theme-color" content="#07151b" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="Футбол 11 на 11" />
-<title>Футбол 11 на 11</title>
+<meta name="apple-mobile-web-app-title" content="Поле чудес · Футбол 5 на 5" />
+<title>Поле чудес · Футбол 5 на 5</title>
 <link rel="manifest" href="./manifest.webmanifest" />
 <link rel="icon" href="./icons/icon-192.png" />
 <link rel="apple-touch-icon" href="./icons/icon-192.png" />
@@ -52,69 +52,29 @@
     </div>
   </div>
 
-  <!-- ===== Новое меню: экран 1 (главный) и экран 2 (задания) ===== -->
+  <canvas id="radar" width="320" height="186" aria-label="Положение игроков и мяча"></canvas>
   <div id="menuUI" class="show">
     <div class="mstage" id="mstage">
-
-      <!-- Экран 1 -->
-      <div class="mscreen mmenu" id="mMenu">
-        <div class="mbg"></div>
-        <div class="mvignette"></div>
-        <img class="mtrophy" src="./assets/trophy.webp" alt="" />
-        <div class="mleft">
-          <div></div>
-          <div class="mhero">
-            <h1 class="mtitle">Поле<br />чудес<span class="gold">.</span></h1>
-            <p class="msub">Тренируйся, выполняй задания недели и веди свою команду к кубку.</p>
-            <div class="mactions">
-              <button class="mbtn-gold" id="mPlay">Играть</button>
-              <button class="mbtn-ghost" id="mNet">По сети</button>
-            </div>
-            <div class="mlen-row">
-              <span class="mlen-label">Длительность матча</span>
-              <div class="mlen-ctl">
-                <button class="mlen-step" data-d="-0.5" aria-label="Короче">−</button>
-                <input class="matchmin" type="number" min="0.5" max="60" step="0.5" inputmode="decimal" aria-label="Длительность матча в минутах" />
-                <span class="mlen-unit">мин</span>
-                <button class="mlen-step" data-d="0.5" aria-label="Длиннее">+</button>
-              </div>
-            </div>
-          </div>
-          <div></div>
+      <div class="mhero">
+        <div class="venue"><i></i> Москва &nbsp; / &nbsp; Дворовый футбол &nbsp; / &nbsp; 5 × 5</div>
+        <h1 class="mtitle">Поле<br><em>чудес</em></h1>
+        <div class="times" role="group" aria-label="Освещение">
+          <button data-time="0"><i></i>День</button>
+          <button data-time="1" aria-pressed="true"><i></i>Закат</button>
+          <button data-time="2"><i></i>Вечер</button>
+        </div>
+        <div class="mlen-ctl">
+          <span>Матч</span>
+          <button class="mlen-step" data-d="-0.5" aria-label="Короче">−</button>
+          <input class="matchmin" type="number" min="0.5" max="60" step="0.5" inputmode="decimal" aria-label="Длительность матча в минутах">
+          <button class="mlen-step" data-d="0.5" aria-label="Длиннее">+</button>
+          <span>мин</span>
+        </div>
+        <div class="mactions">
+          <button id="mPlay">Играть <span>→</span></button>
+          <button id="mNet">По сети</button>
         </div>
       </div>
-
-      <!-- Экран 2 -->
-      <div class="mscreen mtasks" id="mTasks">
-        <div class="mtasks-bg"></div>
-        <div class="mtasks-body">
-          <div class="mtasks-head">
-            <div class="mtasks-headleft">
-              <button class="mback" id="mBack" aria-label="Назад">←</button>
-              <div>
-                <div class="mkicker gold">неделя 4</div>
-                <h2 class="mh2">Задания</h2>
-              </div>
-            </div>
-            <div class="mtasks-headright">
-              <label class="mlen" id="mLen">
-                <span>Матч</span>
-                <input class="matchmin" type="number" min="0.5" max="60" step="0.5" inputmode="decimal" aria-label="Длительность матча в минутах" />
-                <span>мин</span>
-              </label>
-              <div class="mprogress">
-                <div class="mprogress-text">Открыто 2 из 4</div>
-                <div class="mprogress-bar"><i style="width:50%"></i></div>
-              </div>
-            </div>
-          </div>
-          <div class="mcards" id="mCards"></div>
-          <div class="mhint">Скролл вправо — ещё задания →</div>
-        </div>
-      </div>
-
-
-      <!-- Версия сборки -->
       <div class="mversion" id="mVersion"></div>
     </div>
   </div>
@@ -139,8 +99,8 @@
           <li><b class="kbd wide">Shift</b><span>ускорение</span></li>
         </ul>
       </div>
-      <p class="howto-hold">Пас, удар и навес — с удержанием: чем дольше держишь, тем сильнее.</p>
-      <p class="howto-touch">На телефоне: джойстик слева, кнопки справа.</p>
+      <p class="howto-hold">Удерживай кнопку, чтобы прицелиться. Отпусти для удара или паса.</p>
+      <p class="howto-touch">Твоя команда атакует влево. Активный игрок отмечен стрелкой.</p>
       <div class="settings-actions">
         <button id="howtoGo">Играть</button>
       </div>
@@ -199,13 +159,13 @@
 
       <div class="spane" id="paneCam">
         <label class="setting">
-          <span class="setting-row">Угол к горизонту <b id="angleVal">30°</b></span>
-          <input type="range" id="angleRange" min="0" max="90" step="1" value="30" />
+          <span class="setting-row">Угол к горизонту <b id="angleVal">31°</b></span>
+          <input type="range" id="angleRange" min="0" max="90" step="1" value="31" />
           <span class="setting-hint">0° — сбоку у газона · 90° — строго сверху</span>
         </label>
         <label class="setting">
-          <span class="setting-row">Высота <b id="heightVal">14</b></span>
-          <input type="range" id="heightRange" min="3" max="40" step="0.5" value="14" />
+          <span class="setting-row">Высота <b id="heightVal">12</b></span>
+          <input type="range" id="heightRange" min="3" max="40" step="0.5" value="12" />
           <span class="setting-hint">выше — видно больше поля</span>
         </label>
       </div>

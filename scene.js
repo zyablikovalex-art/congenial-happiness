@@ -15,7 +15,7 @@ window.Scene3D = (function () {
   // Настройки камеры (меняются из UI). angle — наклон к горизонту (0..90),
   // height — высота камеры в единицах сцены. Дистанция выводится из них.
   // Камера едет за мячом; высота задаёт, сколько площадки видно за раз.
-  const camCfg = { angle: 30, height: 14 };
+  const camCfg = { angle: 31, height: 12 };
   // Смотрим почти на сам мяч, а не поверх голов — иначе он висит в нижней
   // трети кадра.
   const CAM_LOOK_Y = 0.3;      // высота точки, на которую смотрит камера в игре
@@ -35,6 +35,7 @@ window.Scene3D = (function () {
   let L, W, halfL, halfW, MOUTH_LO, MOUTH_HI, GOAL_HALF;
   let groundHalfX, groundHalfZ; // половина размера газона в единицах сцены
   let ballMesh, ballGroup;
+  let cameraZoom = 1;
   let camLookY = CAM_LOOK_INTRO;   // сглаженная высота точки взгляда
   let lastNetHit = 0;
   const playerMeshes = []; // индекс = id игрока
@@ -237,7 +238,7 @@ window.Scene3D = (function () {
   }
 
   // Пять этажей, по два окна на панель. Текстура общая для всех секций.
-  function facadeTexture() {
+  function facadeTexture(lights = false) {
     const c = document.createElement("canvas");
     c.width = 2048; c.height = 640;
     const g = c.getContext("2d");
@@ -269,6 +270,15 @@ window.Scene3D = (function () {
         }
       }
     }
+    if (lights) {
+      rect("#000", 0, 0, c.width, c.height);
+      for (let i = 0; i < 80; i++) {
+        const x = i % 16 * 128 + 30, y = Math.floor(i / 16) * 128 + 32;
+        if (nr(i * 3.9) < 0.57 || (i >= 64 && i % 8 === 4)) continue;
+        const tint = nr(i) > 0.4 ? "#ffb459" : "#ffdd9b";
+        rect(tint,x,y,26,60); rect(tint,x+29,y,43,60);
+      }
+    }
     const tex = new T.CanvasTexture(c);
     tex.encoding = T.sRGBEncoding;
     return tex;
@@ -277,6 +287,9 @@ window.Scene3D = (function () {
   function makeYard() {
     const yard = new T.Group();
     const facade = new T.MeshStandardMaterial({ map: facadeTexture(), roughness: 0.82 });
+    windows = facade;
+    facade.emissiveMap = facadeTexture(true);
+    facade.emissive.setHex(0xffffff);
     const blocks = [];
     function box(x, y, z, w, h, d, color, yaw = 0) {
       const obj = new T.Object3D();
@@ -458,30 +471,177 @@ window.Scene3D = (function () {
     }));
   }
 
-  function ballTexture() {
-    const c = document.createElement("canvas");
-    c.width = 128; c.height = 128;
-    const g = c.getContext("2d");
-    g.fillStyle = "#fff"; g.fillRect(0, 0, 128, 128);
-    g.fillStyle = "#1c1c1c";
-    // несколько «пятиугольников»
-    const spots = [[64, 40], [30, 80], [98, 80], [64, 112], [20, 30], [108, 34]];
-    for (const [x, y] of spots) {
-      g.beginPath();
-      for (let i = 0; i < 5; i++) {
-        const a = (i / 5) * Math.PI * 2 - Math.PI / 2;
-        const r = 13;
-        const xx = x + Math.cos(a) * r, yy = y + Math.sin(a) * r;
-        if (i === 0) g.moveTo(xx, yy); else g.lineTo(xx, yy);
-      }
-      g.closePath(); g.fill();
+  // Цвет неба, рассеянный свет, основной источник и подсветка окон.
+  const times = [
+    { sky: 0x659ddc, horizon: 0xfff0d7, fill: 0xb9d7ff, ambient: 0.82, sun: 0xffecd4, lux: 1.24, angle: [38,48,-24], windows: 0 },
+    { sky: 0x6868a4, horizon: 0xffb477, fill: 0x9bb7ff, ambient: 0.72, sun: 0xffba78, lux: 1.78, angle: [51,26,-15], windows: 0.55 },
+    { sky: 0x06102a, horizon: 0x344c82, fill: 0x7d99eb, ambient: 0.34, sun: 0xbae1ff, lux: 0.66, angle: [-29,55,-24], windows: 1.25 }
+  ];
+  let sun, fill, sky, windows, showcase, focusMarker, aimDots;
+  let timeIndex = -1, menuDrawn = false;
+  const floods = [], lamps = [];
+
+  function setupGuide() {
+    focusMarker = new T.Mesh(new T.ConeGeometry(0.25, 0.37, 4),
+      new T.MeshBasicMaterial({ color: 0xd3ff50, depthTest: false }));
+    focusMarker.rotation.z = Math.PI;
+    focusMarker.renderOrder = 8;
+    aimDots = new T.InstancedMesh(new T.SphereGeometry(0.055, 8, 6),
+      new T.MeshBasicMaterial({ color: 0xfaffbf, transparent: true, opacity: 0.9 }), 14);
+    aimDots.frustumCulled = false;
+    scene.add(focusMarker, aimDots);
+  }
+
+  function showGuide(gs) {
+    focusMarker.visible = !!gs.active && gs.state === "playing" && !gs.celebrating;
+    if (focusMarker.visible) {
+      const p = gs.active;
+      focusMarker.position.set((p.x - L / 2) * S, 2.29 + 0.06 * Math.sin(sceneTime * 5), (p.z - W / 2) * S);
     }
+    const dir = gs.guide;
+    aimDots.visible = !!dir;
+    if (!dir) return;
+    const length = Math.min(dir.dist || 450, dir.speed * 0.45, 490);
+    const m = new T.Matrix4();
+    aimDots.count = 0;
+    for (let i = 1; i <= 14; i++) {
+      const t = length * i / (14 * dir.speed);
+      const turn = (dir.spin || 0) * t / 2;
+      const d = dir.speed * t * (1 - dir.drag * t / 2);
+      const x = gs.ball.x + d * (dir.x - dir.z * turn);
+      const z = gs.ball.z + d * (dir.z + dir.x * turn);
+      if (x < 0 || x > L || z < 0 || z > W) break;
+      const h = Math.max(0, gs.ball.h + t * (dir.loft - dir.gravity * t / 2));
+      m.makeTranslation((x - L/2)*S, h*S + 0.1, (z - W/2)*S);
+      aimDots.setMatrixAt(aimDots.count++, m);
+    }
+    aimDots.instanceMatrix.needsUpdate = true;
+  }
+
+  function setupLighting() {
+    sky = new T.Mesh(new T.SphereGeometry(160, 32, 16), new T.ShaderMaterial({
+      side: T.BackSide, depthWrite: false,
+      uniforms: { topColor: { value: new T.Color() }, horizon: { value: new T.Color() } },
+      vertexShader: `varying vec3 ray;
+        void main(){ray = position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader: `varying vec3 ray;
+        uniform vec3 topColor, horizon;
+        void main(){
+          float t=smoothstep(.02,.62,normalize(ray).y);
+          gl_FragColor=vec4(mix(horizon,topColor,t),1.);
+        }`
+    }));
+    scene.add(sky);
+    fill = new T.HemisphereLight(0xffffff, 0x92816c);
+    scene.add(fill);
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const ctx = c.getContext("2d");
+    const glow = ctx.createRadialGradient(64,64,0,64,64,64);
+    glow.addColorStop(0,"#ffffff"); glow.addColorStop(0.13,"#fffdeac0");
+    glow.addColorStop(0.32,"#b5dcff42"); glow.addColorStop(1,"#86c6ff00");
+    ctx.fillStyle = glow; ctx.fillRect(0,0,128,128);
+    const map = new T.CanvasTexture(c);
+    for (const x of [-21, 21]) for (const z of [-17, 17]) {
+      const flood = new T.PointLight(0xdceaff, 0, 38, 1.7);
+      flood.position.set(x, 14, z);
+      scene.add(flood); floods.push(flood);
+    }
+    for (let x = -33; x <= 39; x += 12) {
+      const lamp = new T.Sprite(new T.SpriteMaterial({
+        map, transparent: true, blending: T.AdditiveBlending, depthWrite: false
+      }));
+      lamp.scale.set(4, 3, 1);
+      lamp.position.set(x, 5.48, groundHalfZ - 1.5);
+      scene.add(lamp); lamps.push(lamp);
+    }
+  }
+
+  function setLighting(index) {
+    if (!times[index] || timeIndex === index) return;
+    timeIndex = index; menuDrawn = false;
+    const t = times[index];
+    sky.material.uniforms.topColor.value.setHex(t.sky);
+    sky.material.uniforms.horizon.value.setHex(t.horizon);
+    scene.fog.color.setHex(t.horizon).convertSRGBToLinear();
+    scene.fog.far = index === 2 ? 85 : 130;
+    fill.color.setHex(t.fill); fill.intensity = t.ambient;
+    sun.color.setHex(t.sun); sun.intensity = t.lux;
+    sun.position.fromArray(t.angle);
+    windows.emissiveIntensity = t.windows;
+    for (const lamp of lamps) lamp.material.opacity = index === 2 ? 1 : index * 0.45;
+    windows.color.setHex(index === 2 ? 0x354163 : 0xffffff);
+    for (const flood of floods) {
+      flood.visible = index === 2;
+      flood.intensity = 2.35;
+    }
+  }
+
+  // Крупный план для заставки. Один буфер на все травинки.
+  function menuGrass() {
+    const pos = [], colors = [], normals = [];
+    for (let i = 1; i <= 23000; i++) {
+      const x = nr(i * 5.7) * 2 - 1, z = nr(i * 3.6) * 1.3 - 0.65;
+      const h = (0.01 + nr(i * 1.7) * 0.025) * Math.min(1, (0.65-z)*2.5);
+      const shade = 0.42 + nr(i * 12.1) * 0.72;
+      pos.push(x + 0.002,0,z, x - 0.002,0,z, x + 0.024 * (nr(i) - 0.4),h,z + 0.006);
+      for (let j = 0; j < 3; j++) normals.push(nr(i)-0.5, 0.9, -0.3);
+      colors.push(0.01,0.055,0.013, 0.02,0.08,0.011, 0.14*shade,0.35*shade,0.038);
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+    geo.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
+    const patch = new T.Mesh(geo, new T.MeshLambertMaterial({vertexColors:true}));
+    patch.receiveShadow = true;
+    patch.position.x = 2;
+    return patch;
+  }
+
+  // Нормали граней усечённого икосаэдра. По двум ближайшим граням
+  // строим стыки панелей на сфере без растянутых пятен у полюсов.
+  function ballTexture() {
+    const ico = new T.IcosahedronGeometry(1, 0);
+    const pos = ico.attributes.position;
+    const pent = [], hex = [];
+    for (let i = 0; i < pos.count; i += 3) {
+      const face = new T.Vector3();
+      for (let j = 0; j < 3; j++) {
+        const v = new T.Vector3().fromBufferAttribute(pos, i+j);
+        if (!pent.some(p => p.equals(v))) pent.push(v);
+        face.add(v);
+      }
+      hex.push(face.normalize());
+    }
+    ico.dispose();
+    const normals = pent.map(v => v.multiplyScalar(0.975)).concat(hex);
+    const c = document.createElement("canvas");
+    c.width = 768; c.height = 384;
+    const ctx = c.getContext("2d"), image = ctx.createImageData(c.width,c.height);
+    for (let j = 0; j < c.height; j++) for (let i = 0; i < c.width; i++) {
+      const a = i * Math.PI * 2 / c.width, b = j * Math.PI / c.height;
+      const x = -Math.cos(a)*Math.sin(b), y = Math.cos(b), z = Math.sin(a)*Math.sin(b);
+      let best = -2, second = -2, index = 0;
+      for (let k = 0; k < normals.length; k++) {
+        const v = normals[k], d = x*v.x + y*v.y + z*v.z;
+        if (d > best) { second = best; best = d; index = k; }
+        else if (d > second) second = d;
+      }
+      const gap = best-second;
+      const color = gap < 0.004 ? [34,40,43] : index < 12 ? [21,29,44] :
+        gap < 0.013 ? [160,175,180] : [249,249,241];
+      const noise = Math.random() * 14;
+      const offset = (j*c.width+i)*4;
+      for (let k=0;k<3;k++) image.data[offset+k] = color[k]-noise;
+      image.data[offset+3] = 255;
+    }
+    ctx.putImageData(image,0,0);
     const tex = new T.CanvasTexture(c);
     tex.encoding = T.sRGBEncoding;
     return tex;
   }
 
-  // ---- Человечек из примитивов ----
+  // ---- Модель футболиста и форма ----
   function cyl(r1, r2, h, color) {
     const m = new T.Mesh(new T.CylinderGeometry(r1, r2, h, 10), mat(color));
     return m;
@@ -541,8 +701,8 @@ window.Scene3D = (function () {
     g.add(shadow); parts.shadow = shadow;
 
     // Кольцо активного игрока
-    const ring = new T.Mesh(new T.RingGeometry(0.30, 0.40, 20),
-      new T.MeshBasicMaterial({ color: 0xffe14d, transparent: true, opacity: 0.95, side: T.DoubleSide }));
+    const ring = new T.Mesh(new T.RingGeometry(0.38, 0.46, 32),
+      new T.MeshBasicMaterial({ color: 0xd3ff50, transparent: true, opacity: 0.95, side: T.DoubleSide }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; ring.visible = false;
     g.add(ring); parts.ring = ring;
 
@@ -827,8 +987,9 @@ window.Scene3D = (function () {
 
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFSoftShadowMap;
-    scene.add(new T.HemisphereLight(0xd0e5ff, 0x978773, 0.84));
-    const sun = new T.DirectionalLight(0xffe5bf, 1.32);
+    setupLighting();
+    setupGuide();
+    sun = new T.DirectionalLight(0xffe5bf, 1.32);
     sun.position.set(45, 37, -22);
     sun.castShadow = true;
     const size = renderer.capabilities.isWebGL2 && !matchMedia("(pointer: coarse)").matches ? 2048 : 1024;
@@ -850,6 +1011,9 @@ window.Scene3D = (function () {
     scene.add(pitch);
 
     scene.add(makeYard());
+    showcase = menuGrass();
+    scene.add(showcase);
+    setLighting(1);
     scene.add(makeBoards());
     scene.add(makeFence());
     scene.add(makeTunnel());
@@ -862,7 +1026,7 @@ window.Scene3D = (function () {
       new T.MeshBasicMaterial({ color: 0, transparent: true, opacity: 0.3 }));
     ballShadow.rotation.x = -Math.PI / 2; ballShadow.position.y = 0.012;
     ballGroup.add(ballShadow); ballGroup.userData.shadow = ballShadow;
-    ballMesh = new T.Mesh(new T.SphereGeometry(BALL_R, 16, 12),
+    ballMesh = new T.Mesh(new T.SphereGeometry(BALL_R, 48, 32),
       new T.MeshStandardMaterial({ map: ballTexture(), roughness: 0.32 }));
     ballGroup.add(ballMesh);
     scene.add(ballGroup);
@@ -892,6 +1056,7 @@ window.Scene3D = (function () {
     const w = renderer.domElement.clientWidth || window.innerWidth;
     const h = renderer.domElement.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
+    menuDrawn = false;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
@@ -995,9 +1160,26 @@ window.Scene3D = (function () {
   // ---- Кадр ----
   function render(gs, dt) {
     if (!renderer) return;
+    if (gs.state === "menu" && menuDrawn) return;
     sceneTime += dt;
     if (!playerMeshes.length) buildPlayers(gs.players);
 
+    showGuide(gs);
+    showcase.visible = gs.state === "menu";
+    for (const mesh of playerMeshes) mesh.visible = !showcase.visible;
+    if (showcase.visible) {
+      ballGroup.position.set(1.81,0,0);
+      ballMesh.position.y = BALL_R;
+      ballMesh.rotation.set(0.28, 0.35, 0.14);
+      ballGroup.userData.shadow.scale.setScalar(0.92);
+      ballGroup.userData.shadow.material.opacity = 0.58;
+      camera.position.set(2, 0.21, -0.56);
+      camera.lookAt(2, 0.16, 0);
+      renderer.render(scene,camera);
+      menuDrawn = true;
+      return;
+    }
+    menuDrawn = false;
     for (const p of gs.players)
       updatePlayer(playerMeshes[p.id], p, gs.active, gs.state === "playing",
                    gs.celebrating && p.team === gs.celebrateTeam);
@@ -1033,6 +1215,7 @@ window.Scene3D = (function () {
     // выводится из них (height / tan(angle)). Следит за мячом по X и Z.
     const ang = Math.max(3, Math.min(88, camCfg.angle)) * Math.PI / 180;
     const camY = Math.max(camCfg.height, CAM_LOOK_Y + 0.5);
+    // В финале атаки показываем крупнее вратаря и натяжение сетки.
     const horiz = Math.min((camY - CAM_LOOK_Y) / Math.tan(ang), CAM_MAX_DIST);
 
     const fx = (gs.camX - L / 2) * S;
@@ -1044,15 +1227,17 @@ window.Scene3D = (function () {
     const cz = lookZ - horiz;
 
     // На заставке камера с того же места смотрит выше — в кадр попадают
-    // тоннель, трибуны и салюты. К свистку взгляд плавно съезжает на мяч.
+    // калитка, дома и салюты. К свистку взгляд плавно съезжает на мяч.
     const targetLook = gs.state === "intro" ? CAM_LOOK_INTRO : CAM_LOOK_Y;
     camLookY += (targetLook - camLookY) * Math.min(1, 2.5 * dt);
 
-    camera.position.set(fx, camY, cz);
+    cameraZoom += ((gs.celebrating ? 0.73 : 1) - cameraZoom) * (1 - Math.exp(-6 * dt));
+    const zoom = cameraZoom;
+    camera.position.set(fx, camY * zoom, lookZ + (cz - lookZ) * zoom);
     camera.lookAt(fx, camLookY, lookZ);
 
     renderer.render(scene, camera);
   }
 
-  return { init, resize, render, setCamera, getCamera };
+  return { init, resize, render, setCamera, getCamera, setLighting };
 })();
