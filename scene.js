@@ -1474,6 +1474,42 @@ window.Scene3D = (function () {
       height = Math.min(height,Math.sqrt(Math.max(.34,max))+ankle+lift);
       Object.assign(f,{side,front,lift,pitch,twist});
     }
+    const contact = p.contact || 0;
+    parts.brace = lerp(parts.brace || 0,p.brace ? 1 : 0,1-Math.exp(-14*dt));
+    const brace = parts.brace;
+    height -= .084*brace+.03*Math.abs(contact);
+    parts.upper.rotation.z -= .24*contact;
+    parts.upper.rotation.y += brace*.45;
+    parts.upper.rotation.x += .24*brace;
+    const a = p.tackle;
+    const t = a?.t || 0;
+    const slide = a?.slide ? smooth(t/.17)*(1-smooth((t-.53)/.38)) : 0;
+    const poke = a && !a.slide ? smooth(t/.09)*(1-smooth((t-.15)/.21)) : 0;
+    const extend = a?.slide ? smooth(t/.14)*(1-smooth((t-.48)/.25)) : poke;
+    const side = a?.side || 1;
+    const rise = a?.slide ? Math.sin(Math.PI*smooth((t-.55)/.34)) : 0;
+    height = lerp(height-.14*poke,.175,slide);
+    parts.upper.rotation.x = lerp(parts.upper.rotation.x+.31*poke,-.71,slide)+.57*rise;
+    parts.upper.rotation.z += side*(.38*slide+.15*poke);
+    parts.upper.rotation.y += side*(.29*poke+.32*slide);
+    parts.head.rotation.x += slide*.47;
+    for (const f of feet) {
+      const arm = f.sign>0 ? parts.armL : parts.armR;
+      const spread = Math.max(brace,Math.abs(contact),poke);
+      arm.rotation.z = lerp(arm.rotation.z,-f.sign*.84,spread);
+      arm.rotation.x = lerp(arm.rotation.x,f.sign===side ? 1.65 : -.64,slide);
+      arm.rotation.z = lerp(arm.rotation.z,-f.sign*.73,slide);
+      arm.userData.elbow.rotation.x = lerp(arm.userData.elbow.rotation.x,-.32,slide);
+      f.side += f.sign*brace*.095;
+      if (!a) continue;
+      f.planted = false;
+      const leading = f.sign===side;
+      f.front = lerp(f.front,leading ? (a.slide ? .79 : .57) : (a.slide ? .32 : -.23),leading ? extend : slide+poke);
+      f.side = lerp(f.side,leading ? 0 : f.sign*.19,slide+poke);
+      f.lift = lerp(f.lift,leading ? .027 : 0,slide+poke);
+      f.pitch = lerp(f.pitch,leading ? -1.03 : -.24,slide);
+      f.twist = lerp(f.twist,f.sign*.53,slide);
+    }
     g.position.y = (height-HIP)*g.scale.y;
     for (const f of feet)
       plantLeg(f.leg,f.knee,f.foot,f.side,f.front,height-ankle-f.lift,f.pitch,f.twist);

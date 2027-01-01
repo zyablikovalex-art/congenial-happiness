@@ -862,3 +862,4 @@ button#startBtn:active { transform: scale(0.96); }
 }
 #skipIntro span { margin-left:.4em; color:var(--lime); }
 #introProgress { position:absolute; bottom:0; width:100%; height:3px; background:var(--lime); transform-origin:left; }
+.abtn.compact { font-size: 13px; letter-spacing: 0; }
