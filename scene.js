@@ -36,7 +36,7 @@ window.Scene3D = (function () {
   let groundHalfX, groundHalfZ; // половина размера газона в единицах сцены
   let ballMesh, ballGroup;
   let camLookY = CAM_LOOK_INTRO;   // сглаженная высота точки взгляда
-  let lastGoalSeq = 0;             // какой по счёту гол уже отыгран сеткой
+  let lastNetHit = 0;
   const playerMeshes = []; // индекс = id игрока
   let sceneTime = 0;
 
@@ -483,32 +483,62 @@ window.Scene3D = (function () {
 
   // ---- Человечек из примитивов ----
   function cyl(r1, r2, h, color) {
-    const m = new T.Mesh(new T.CylinderGeometry(r1, r2, h, 6), mat(color));
+    const m = new T.Mesh(new T.CylinderGeometry(r1, r2, h, 10), mat(color));
     return m;
   }
-  function makeLimb(len, r, color) {
-    // группа с осью вращения сверху; меш свисает вниз
-    const grp = new T.Group();
-    const m = cyl(r, r * 0.9, len, color);
-    m.position.y = -len / 2;
-    grp.add(m);
-    return grp;
+  function jersey(kit, number) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512; canvas.height = 256;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#" + kit.shirt.toString(16).padStart(6, "0");
+    ctx.fillRect(0, 0, 512, 256);
+    ctx.fillStyle = "#00000016";
+    for (let x = 0; x < 512; x += 32) ctx.fillRect(x, 0, 16, 256);
+    ctx.fillStyle = "#ffffffde";
+    for (const x of [128, 384]) ctx.fillRect(x - 6, 0, 12, 256);
+    ctx.fillRect(0, 240, 512, 5);
+    ctx.fillRect(40, 56, 20, 24);
+    ctx.textAlign = "center";
+    ctx.font = "bold 136px sans-serif";
+    ctx.fillText(number, 256, 175);
+    ctx.font = "bold 27px sans-serif";
+    ctx.fillText("МОСКВА", 256, 49);
+    const map = new T.CanvasTexture(canvas);
+    map.encoding = T.sRGBEncoding;
+    const geo = new T.CylinderGeometry(1, 1, 0.52, 18, 5);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const row = Math.round((pos.getY(i) + 0.26) / 0.104);
+      pos.setX(i, pos.getX(i) * [0.18, 0.17, 0.18, 0.21, 0.23, 0.19][row]);
+      pos.setZ(i, pos.getZ(i) * [0.13, 0.115, 0.12, 0.14, 0.14, 0.11][row]);
+    }
+    geo.computeVertexNormals();
+    return new T.Mesh(geo, new T.MeshStandardMaterial({ map, roughness: 0.76 }));
   }
 
-  function makePlayer(team, isGK) {
+  function makePlayer({ team, isGK, id }) {
+    const skin = [0xcb8d65, 0xf2bd94, 0x94583c, 0xe9a777, 0x77412e][id % 5];
+    const hairColor = [0x291e17, 0x503225, 0x1e1814, 0x93673d][id % 4];
+    function oval(parent, color, x, y, z, w, h, d) {
+      const mesh = new T.Mesh(new T.SphereGeometry(1, 12, 8), mat(color, 0.65));
+      mesh.scale.set(w, h, d);
+      mesh.position.set(x, y, z);
+      parent.add(mesh);
+      return mesh;
+    }
     const kit = isGK ? COL.gk[team] : COL.team[team];
     const g = new T.Group();
     g.rotation.order = "YXZ";   // сперва разворот по Y, потом наклон по X
     const parts = {};
 
-    const HIP = 0.72, THIGH = 0.36, SHIN = 0.34, TORSO = 0.52;
+    const HIP = 0.83, THIGH = 0.395, SHIN = 0.375, TORSO = 0.52;
     const shoulderY = HIP + TORSO;
 
     // Контактная тень под ногами
     const shadow = new T.Mesh(new T.CircleGeometry(0.26, 14),
       new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.17 }));
     shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.012;
-    g.add(shadow);
+    g.add(shadow); parts.shadow = shadow;
 
     // Кольцо активного игрока
     const ring = new T.Mesh(new T.RingGeometry(0.30, 0.40, 20),
@@ -516,58 +546,59 @@ window.Scene3D = (function () {
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; ring.visible = false;
     g.add(ring); parts.ring = ring;
 
-    // Ноги (бедро = кожа, голень = гетры, бутса)
     function leg(sx) {
       const hip = new T.Group(); hip.position.set(sx, HIP, 0);
-      const thigh = cyl(0.085, 0.08, THIGH, COL.skin); thigh.position.y = -THIGH / 2; hip.add(thigh);
+      const thigh = cyl(0.096, 0.071, THIGH, skin);
+      thigh.position.y = -THIGH / 2; hip.add(thigh);
+      const shorts = cyl(0.106, 0.112, 0.22, kit.shorts);
+      shorts.position.y = -0.07; hip.add(shorts);
       const knee = new T.Group(); knee.position.y = -THIGH;
-      const shin = cyl(0.075, 0.06, SHIN, kit.socks); shin.position.y = -SHIN / 2; knee.add(shin);
-      const boot = new T.Mesh(new T.BoxGeometry(0.13, 0.08, 0.26), mat(COL.boot, 0.6));
-      boot.position.set(0, -SHIN - 0.02, 0.07); knee.add(boot);
-      hip.add(knee);
-      g.add(hip);
+      oval(knee, skin, 0, 0, 0, 0.071, 0.079, 0.073);
+      const shin = cyl(0.075, 0.043, SHIN, kit.socks);
+      shin.position.y = -SHIN / 2; knee.add(shin);
+      const trim = cyl(0.077, 0.076, 0.024, 0xffffff);
+      trim.position.y = -0.04; knee.add(trim);
+      oval(knee, id % 3 ? COL.boot : 0xf49635, 0, -SHIN, 0.059, 0.067, 0.062, 0.14);
+      hip.add(knee); g.add(hip);
       return { hip, knee };
     }
-    const L1 = leg(-0.12), R1 = leg(0.12);
-    parts.legL = L1.hip; parts.kneeL = L1.knee;
-    parts.legR = R1.hip; parts.kneeR = R1.knee;
+    const left = leg(-0.098), right = leg(0.098);
+    parts.legL = left.hip; parts.kneeL = left.knee;
+    parts.legR = right.hip; parts.kneeR = right.knee;
+    oval(g, kit.shorts, 0, HIP + 0.03, 0, 0.2, 0.113, 0.139);
+    const torso = jersey(kit, [1, 4, 6, 9, 10][id % 5]);
+    torso.position.y = HIP + TORSO / 2 + 0.07; g.add(torso);
+    oval(g, kit.shirt, 0, shoulderY, 0, 0.255, 0.095, 0.129);
+    const neck = cyl(0.062, 0.075, 0.16, skin);
+    neck.position.y = shoulderY + 0.13; g.add(neck);
+    const collar = cyl(0.078, 0.096, 0.027, 0xffffff);
+    collar.position.y = shoulderY + 0.096; g.add(collar);
 
-    // Шорты
-    const shorts = cyl(0.19, 0.225, 0.24, kit.shorts);
-    shorts.scale.z = 0.72;
-    shorts.position.y = HIP + 0.04; g.add(shorts);
-
-    // Торс (футболка)
-    const torso = cyl(0.245, 0.19, TORSO, kit.shirt);
-    torso.scale.z = 0.65;
-    torso.position.y = HIP + TORSO / 2 + 0.06; g.add(torso);
-    // небольшие «плечи»
-    const shoulders = new T.Mesh(new T.SphereGeometry(1, 12, 8), mat(kit.shirt));
-    shoulders.scale.set(0.29, 0.105, 0.16);
-    shoulders.position.y = shoulderY + 0.02; g.add(shoulders);
-
-    // Руки
     function arm(sx) {
-      const sh = new T.Group(); sh.position.set(sx, shoulderY + 0.02, 0);
-      const up = cyl(0.078, 0.055, 0.3, kit.shirt); up.position.y = -0.15; sh.add(up);
-      const elbow = new T.Group(); elbow.position.y = -0.3;
-      const fore = cyl(0.05, 0.045, 0.28, COL.skin); fore.position.y = -0.14; elbow.add(fore);
-      sh.add(elbow);
-      g.add(sh);
+      const sh = new T.Group(); sh.position.set(sx, shoulderY, 0);
+      oval(sh, kit.shirt, 0, -0.055, 0, 0.082, 0.135, 0.095);
+      const up = cyl(0.066, 0.05, 0.26, isGK ? kit.shirt : skin);
+      up.position.y = -0.18; sh.add(up);
+      const elbow = new T.Group(); elbow.position.y = -0.29;
+      const fore = cyl(0.056, 0.036, 0.27, isGK ? kit.shirt : skin);
+      fore.position.y = -0.13; elbow.add(fore);
+      const palm = oval(elbow, isGK ? 0xf5f6ef : skin, 0, -0.31, 0,
+        isGK ? 0.073 : 0.044, 0.095, isGK ? 0.068 : 0.042);
+      sh.add(elbow); g.add(sh);
+      sh.userData = { elbow, palm };
       return sh;
     }
-    parts.armL = arm(-0.245); parts.armR = arm(0.245);
-
-    // Шея + голова
-    const neck = cyl(0.05, 0.05, 0.08, COL.skin); neck.position.y = shoulderY + 0.12; g.add(neck);
-    const head = new T.Mesh(new T.SphereGeometry(0.16, 12, 10), mat(COL.skin, 0.7));
-    head.position.y = shoulderY + 0.3; g.add(head);
-    // волосы
-    const hair = new T.Mesh(new T.SphereGeometry(0.165, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2),
-      mat(0x2a1c12, 0.9));
-    hair.position.y = shoulderY + 0.31; g.add(hair);
-
-    parts.bodyBits = [shorts, torso, shoulders, neck, head, hair];
+    parts.armL = arm(-0.225); parts.armR = arm(0.225);
+    const y = shoulderY + 0.28;
+    oval(g, skin, 0, y, 0.026, 0.111, 0.148, 0.12);
+    oval(g, skin, 0, y - 0.018, 0.14, 0.019, 0.028, 0.023);
+    for (const sign of [-1, 1]) {
+      oval(g, skin, sign * 0.107, y - 0.002, 0.018, 0.018, 0.034, 0.022);
+      oval(g, hairColor, sign * 0.043, y + 0.008, 0.136, 0.013, 0.008, 0.009);
+    }
+    const hair = oval(g, hairColor, 0, y + 0.068, -0.001, 0.12, 0.094 + id % 3 * 0.016, 0.137);
+    hair.rotation.x = -0.35;
+    hair.rotation.z = id % 2 ? 0.15 : -0.08;
     g.userData.parts = parts;
     return g;
   }
@@ -575,13 +606,13 @@ window.Scene3D = (function () {
   // ---- Ворота ----
   // Рама выражённая и целиком уходит за линию, наружу коробки: спереди только
   // стойки с перекладиной, всё остальное — сзади. Сетка натянута по раме,
-  // задняя стенка деформируемая, чтобы колыхаться от удара.
+  // все четыре полотна реагируют на попадание мяча.
   function netTexture() {
     const c = document.createElement("canvas");
     c.width = c.height = 64;
     const g = c.getContext("2d");
     g.strokeStyle = "rgba(255,255,255,0.95)";
-    g.lineWidth = 9;                 // толстая верёвка, а не паутина
+    g.lineWidth = 4;                 // толстая верёвка, а не паутина
     for (let i = 0; i <= 2; i++) {
       const t = i * 32;
       g.beginPath(); g.moveTo(t, -2); g.lineTo(t, 66); g.stroke();
@@ -592,7 +623,7 @@ window.Scene3D = (function () {
     return t;
   }
 
-  const nets = [];   // задние стенки сеток: их вершины колышутся от удара
+  const nets = [];
 
   function makeGoal(gx, faceIn) {
     const grp = new T.Group();
@@ -630,69 +661,73 @@ window.Scene3D = (function () {
       map: netTexture(), transparent: true, opacity: 0.8,
       side: T.DoubleSide, depthWrite: false,
     });
-    netMat.map.repeat.set(mouth * 1.5, H * 1.5);         // крупная ячейка
 
-    // Задняя стенка — деформируемая
-    const back = new T.Mesh(new T.PlaneGeometry(mouth, H, 16, 11), netMat);
-    back.position.set(bx, H / 2, midZ);
-    back.rotation.y = depth > 0 ? -Math.PI / 2 : Math.PI / 2;
-    grp.add(back);
-    const pos = back.geometry.attributes.position;
-    nets.push({
-      mesh: back, base: Float32Array.from(pos.array),
-      halfW: mouth / 2, height: H, t: 1e9, ix: 0, iy: 0, amp: 0, settled: true,
-      side: gx === 0 ? 0 : 1,
-    });
-
-    // Боковины и крыша — теперь тоже строго прямоугольные
-    const sideMat = netMat.clone(); sideMat.map = netMat.map; sideMat.opacity = 0.62;
-    [zLo, zHi].forEach((z) => {
-      const side = new T.Mesh(new T.PlaneGeometry(Math.abs(depth), H), sideMat);
-      side.position.set((tx + bx) / 2, H / 2, z);
-      grp.add(side);
-    });
-    const roof = new T.Mesh(new T.PlaneGeometry(mouth, Math.abs(depth)), sideMat);
-    roof.position.set((tx + bx) / 2, H, midZ);
-    roof.rotation.x = -Math.PI / 2;
-    roof.rotation.z = Math.PI / 2;
-    grp.add(roof);
-
+    // Панели в мировых координатах. Края пришиты к трубам рамы.
+    function panel(name, origin, u, v, normal) {
+      const w = Math.hypot(...u), h = Math.hypot(...v);
+      const cols = Math.ceil(w / 0.14), rows = Math.ceil(h / 0.14);
+      const geo = new T.PlaneGeometry(w, h, cols, rows);
+      const pos = geo.attributes.position;
+      for (let j = 0; j <= rows; j++) {
+        for (let i = 0; i <= cols; i++) {
+          const k = j * (cols + 1) + i;
+          for (let axis = 0; axis < 3; axis++)
+            pos.array[k * 3 + axis] = origin[axis] + u[axis] * i / cols + v[axis] * j / rows;
+          geo.attributes.uv.setXY(k, i / cols * w / 0.44, j / rows * h / 0.44);
+        }
+      }
+      const mesh = new T.Mesh(geo, netMat);
+      mesh.frustumCulled = false;
+      grp.add(mesh);
+      nets.push({ side: gx === 0 ? 0 : 1, name, pos, normal, cols, rows,
+        base: pos.array.slice(), offset: new Float32Array(pos.count),
+        velocity: new Float32Array(pos.count), remaining: 0 });
+    }
+    const across = [0, 0, mouth], up = [0, H, 0], deep = [depth, 0, 0];
+    panel("back", [bx, 0, zLo], across, up, [-faceIn, 0, 0]);
+    panel("low", [tx, 0, zLo], deep, up, [0, 0, -1]);
+    panel("high", [tx, 0, zHi], deep, up, [0, 0, 1]);
+    panel("roof", [tx, H, zLo], deep, across, [0, 1, 0]);
     return grp;
   }
 
-  /* Удар мяча в сетку: запоминаем точку попадания в локальных координатах
-     задней стенки, дальше каждый кадр гоняем по ней затухающую волну. */
-  function hitNet(side, worldZ, worldH, power) {
-    const n = nets.find((x) => x.side === side);
+  function hitNet(hit) {
+    const n = nets.find(item => item.side === hit.side && item.name === hit.panel);
     if (!n) return;
-    n.ix = (worldZ - W / 2) * S * (side === 0 ? 1 : -1);
-    n.iy = Math.min(n.height, Math.max(0, worldH * S)) - n.height / 2;
-    n.t = 0;
-    // Провал до полуметра на сильном ударе, лёгкая рябь на слабом.
-    n.amp = 0.56 + 1.44 * Math.min(1, power == null ? 1 : power);
-    n.settled = false;
+    const point = [(hit.x - L / 2) * S, hit.h * S + BALL_R, (hit.z - W / 2) * S];
+    for (let j = 1; j < n.rows; j++) {
+      for (let i = 1; i < n.cols; i++) {
+        const k = j * (n.cols + 1) + i;
+        let d2 = 0;
+        for (let a = 0; a < 3; a++) d2 += (n.base[k * 3 + a] - point[a]) ** 2;
+        n.velocity[k] += (3 + 15 * hit.power) * Math.exp(-d2 / 0.24);
+      }
+    }
+    n.remaining = 3;
   }
 
+  // Дискретное волновое уравнение. Скорость узла зависит от натяжения
+  // четырёх соседних нитей. Мелкий шаг сохраняет устойчивость при низком FPS.
   function updateNets(dt) {
     for (const n of nets) {
-      const pos = n.mesh.geometry.attributes.position;
-      if (n.t > 3.2) {
-        // Волна кончилась — возвращаем сетку ровно на место. Без этого она
-        // так и оставалась провисшей: обновление просто переставало идти.
-        if (!n.settled) { pos.array.set(n.base); pos.needsUpdate = true; n.settled = true; }
-        continue;
+      if (n.remaining <= 0 || !dt) continue;
+      const { offset: u, velocity: v, cols, rows, pos, base, normal } = n;
+      const stride = cols + 1;
+      const steps = Math.ceil(dt * 120), h = dt / steps;
+      for (let s = 0; s < steps; s++) {
+        for (let j = 1; j < rows; j++) {
+          for (let i = 1; i < cols; i++) {
+            const k = j * stride + i;
+            const lap = u[k-1] + u[k+1] + u[k-stride] + u[k+stride] - 4 * u[k];
+            v[k] += h * (1800 * lap - 4.2 * v[k] - 24 * u[k]);
+          }
+        }
+        for (let k = 0; k < pos.count; k++) u[k] += h * v[k];
       }
-      n.t += dt;
-      const decay = Math.exp(-n.t * 1.5);   // качается заметно дольше вспышки гола
-      for (let i = 0; i < pos.count; i++) {
-        const x = n.base[i * 3], y = n.base[i * 3 + 1];
-        // края сетки пришиты к раме и не двигаются
-        const edge = Math.min(1, (n.halfW - Math.abs(x)) / (n.halfW * 0.45))
-                   * Math.min(1, (n.height / 2 - Math.abs(y)) / (n.height * 0.3));
-        const d = Math.hypot(x - n.ix, y - n.iy);
-        const wave = Math.sin(n.t * 9 - d * 4) * Math.exp(-d * 1.1);
-        pos.array[i * 3 + 2] = n.base[i * 3 + 2] + n.amp * decay * wave * Math.max(0, edge);
-      }
+      n.remaining -= dt;
+      if (n.remaining <= 0) { u.fill(0); v.fill(0); }
+      for (let k = 0; k < pos.count; k++)
+        for (let a = 0; a < 3; a++) pos.array[k*3+a] = base[k*3+a] + normal[a] * u[k];
       pos.needsUpdate = true;
     }
   }
@@ -843,7 +878,7 @@ window.Scene3D = (function () {
 
   function buildPlayers(players) {
     for (const p of players) {
-      const g = makePlayer(p.team, p.isGK);
+      const g = makePlayer(p);
       g.traverse(obj => {
         if (obj.isMesh && obj.material.isMeshStandardMaterial) obj.castShadow = true;
       });
@@ -882,14 +917,17 @@ window.Scene3D = (function () {
     // Бросок вратаря: тело валится вперёд по направлению прыжка и
     // отрывается от земли, руки вытянуты. Разворот уже смотрит туда же.
     const dive = p.dive;
+    parts.shadow.visible = !dive;
+    const bend = p.hands ? -1.35 : dive ? -0.12 : moving ? -0.91 : -0.28;
+    for (const arm of [parts.armL, parts.armR]) arm.userData.elbow.rotation.x = bend;
+    if (p.hands || dive) g.rotation.y = yaw;
     if (dive) {
-      const air = Math.min(1, dive.t / 0.5);
-      g.rotation.x = lerp(g.rotation.x, 1.35, 0.35);
-      g.position.y = Math.sin(Math.min(1, dive.t / 0.55) * Math.PI) * 0.42;
-      parts.armL.rotation.x = lerp(parts.armL.rotation.x, -2.3, 0.3);
-      parts.armR.rotation.x = lerp(parts.armR.rotation.x, -2.3, 0.3);
-      parts.armL.rotation.z = lerp(parts.armL.rotation.z, 0.18, 0.3);
-      parts.armR.rotation.z = lerp(parts.armR.rotation.z, -0.18, 0.3);
+      const flight = Math.min(1, dive.t / 0.5);
+      const stretch = Math.min(1, flight * 4) * Math.max(0, 1 - (dive.t - 0.58) / 0.47);
+      g.rotation.x = 1.52 * stretch;
+      g.position.y = stretch * 0.22 + Math.sin(flight * Math.PI) * (dive.high > 80 ? 0.96 : 0.27);
+      parts.armL.rotation.x = parts.armR.rotation.x = p.hands ? -0.61 : -2.95 * stretch;
+      parts.armL.rotation.z = 0.16; parts.armR.rotation.z = -0.16;
       parts.legL.rotation.x = lerp(parts.legL.rotation.x, 0.25, 0.3);
       parts.legR.rotation.x = lerp(parts.legR.rotation.x, -0.1, 0.3);
       parts.kneeL.rotation.x = lerp(parts.kneeL.rotation.x, 0.15, 0.3);
@@ -934,6 +972,23 @@ window.Scene3D = (function () {
       }
       g.position.y = lerp(g.position.y, 0, 0.2);
     }
+    if (p.hands) {
+      const scoop = Math.max(0, 1 - p.holdT / 0.28) * Math.max(0, 1 - p.catchHeight / 48);
+      parts.legL.rotation.x = parts.legR.rotation.x = -0.88 * scoop;
+      parts.kneeL.rotation.x = parts.kneeR.rotation.x = 1.76 * scoop;
+      g.position.y = -0.27 * scoop;
+      parts.armL.rotation.x = parts.armR.rotation.x = -0.52 + 0.41 * scoop;
+      parts.armL.userData.elbow.rotation.x = parts.armR.userData.elbow.rotation.x = -1.35 + 0.98 * scoop;
+      parts.armL.rotation.z = 0.16; parts.armR.rotation.z = -0.16;
+    } else if (p.parryT > 0) {
+      parts.armL.rotation.x = parts.armR.rotation.x = -1.62;
+      parts.armL.rotation.z = -0.35; parts.armR.rotation.z = 0.35;
+    } else if (p.kickT > 0) {
+      const swing = Math.sin(Math.PI * (1 - p.kickT / 0.32));
+      parts.legR.rotation.x = 0.38 - swing * 1.68;
+      parts.kneeR.rotation.x = 0.6 * (1 - swing);
+      parts.armL.rotation.z = 0.75 * swing;
+    }
     parts.ring.visible = playing && active === p;
   }
 
@@ -952,6 +1007,14 @@ window.Scene3D = (function () {
     const bx = (b.x - L / 2) * S, bz = (b.z - W / 2) * S, by = b.h * S;
     ballGroup.position.set(bx, 0, bz);
     ballMesh.position.y = by + BALL_R;
+    if (b.owner?.hands) {
+      // Привязываем мяч к середине между ладонями, включая падение и подъём.
+      const { armL, armR } = playerMeshes[b.owner.id].userData.parts;
+      const center = armL.userData.palm.getWorldPosition(new T.Vector3())
+        .lerp(armR.userData.palm.getWorldPosition(new T.Vector3()), 0.5);
+      ballGroup.position.set(center.x, 0, center.z);
+      ballMesh.position.y = Math.max(BALL_R, center.y);
+    }
     ballGroup.userData.shadow.material.opacity = Math.max(0.05, 0.3 - b.h * 0.002);
     const sc = Math.max(0.4, 1 - b.h * 0.004);
     ballGroup.userData.shadow.scale.set(sc, sc, sc);
@@ -962,11 +1025,8 @@ window.Scene3D = (function () {
     // Салюты во время заставки
     updateFireworks(dt, (gs.state === "intro" && gs.introActive) || !!gs.celebrating);
     updateNets(dt);
-    // Мяч ударил в заднюю сетку — качнуть её. Счётчик растёт на каждое
-    // касание, поэтому отыгрываются и повторные удары внутри ворот.
-    if (gs.netHitSeq && gs.netHitSeq !== lastGoalSeq) {
-      lastGoalSeq = gs.netHitSeq;
-      if (gs.netHitAt) hitNet(gs.netHitAt.side, gs.netHitAt.z, gs.netHitAt.h, gs.netHitAt.power);
+    for (const hit of gs.netHits) {
+      if (hit.seq > lastNetHit) { hitNet(hit); lastNetHit = hit.seq; }
     }
 
     // Камера: угол к горизонту и высота задаются настройками, дистанция

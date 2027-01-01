@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 61;
+const APP_VERSION = 62;
 
 /* =========================================================================
    Футбол 11 на 11 — 3D (Three.js), альбомная ориентация.
@@ -193,11 +193,11 @@ let celebrate = 0;
 const CELEBRATE_TIME = 10;   // секунд празднования после гола
 let celebrateTeam = 0;       // кто забил — у них подняты руки
 let pendingKick = 0;         // кто начнёт с центра, когда празднование кончится
-let goalSeq = 0;             // номер гола: по нему сцена качает сетку один раз
 let goalAt = null;           // где мяч пересёк линию
 let scorer = null;           // кто забил — на нём держится камера в празднование
-let netHitSeq = 0;           // счётчик касаний задней сетки
-let netHitAt = null;         // где и с какой силой мяч попал в сетку
+let netHitSeq = 0;
+let netHits = []; // Последние контакты, включая несколько ударов за сетевой кадр.
+
 let lastGoal = null;
 let restartMsg = "", restartMsgT = 0; // подпись типа возобновления игры
 // Режим: 'ai' — соперник под управлением ИИ (как было); 'host' — мы считаем
@@ -791,7 +791,16 @@ function anyOpponentWithin(p, r) {
 
 // Нанести удар/пас: мяч становится свободным.
 function kick(power, dx, dz, loft) {
-  if (ball.owner) { ball.lastTeam = ball.owner.team; ball.lastTouch = ball.owner; }
+  if (ball.owner) {
+    if (!ball.owner.hands) ball.owner.kickT = 0.32;
+    ball.lastTeam = ball.owner.team;
+    ball.lastTouch = ball.owner;
+  }
+  if (ball.owner?.hands) {
+    ball.owner.hands = false;
+    ball.owner.holdT = 0;
+    ball.owner.saveDelay = 0.32;
+  }
   ball.owner = null;
   ball.cooldown = 0.2;
   ball.vx = dx * power;
@@ -917,7 +926,7 @@ function doLob(p, f) {
 
 // Отбор/перехват: рывок к мячу и захват при сближении.
 function doTackle(p) {
-  if (!p || ball.owner === p) return;
+  if (!p || ball.owner === p || ball.owner?.hands || ball.h > 24) return;
   const dx = ball.x - p.x, dz = ball.z - p.z, d = hyp(dx, dz) || 1;
   p.vx += dx / d * 90; p.vz += dz / d * 90; // рывок делает отбор отзывчивым
   if (d < TACKLE_STEAL_R) {
@@ -1019,12 +1028,81 @@ function clampInsideBoards(o, r, openEnd) {
   o.z = clamp(o.z, r, PITCH_W - r);
 }
 
+function inKeeperArea(team, point) {
+  // Те же четверти окружностей, что у разметки штрафной.
+  const dx = team ? PITCH_L - point.x : point.x;
+  const dz = Math.max(0, Math.abs(point.z - PITCH_W / 2) - GOAL_HALF);
+  return dx >= 0 && hyp(dx, dz) <= 448;
+}
+
+// Перчатки работают и сразу после удара, пока полевым запрещён повторный подбор.
+function keeperContact() {
+  for (const p of players) {
+    if (!p.isGK || isFrozen(p) || p.saveDelay > 0 || !inKeeperArea(p.team, p) ||
+        !inKeeperArea(p.team, ball) || ball.owner?.team === p.team) continue;
+    const dive = p.dive;
+    if (dive && dive.t >= GK_DIVE_TIME) continue;
+    const dir = p.team ? -1 : 1;
+    const dx = ball.x - p.x, dz = ball.z - p.z;
+    if (dx * dir < -PLR_R) continue;
+    const speed = hyp(ball.vx, ball.vz);
+    const extension = dive ? clamp(dive.t / 0.14, 0, 1) : 0;
+    const reach = GK_REACH * (ball.owner ? 0.36 : 0.5 + 0.31 * extension);
+    const gap = hyp(dx, dz);
+    const high = dive ? 81 + (dive.high - 81) * extension : 81;
+    if (gap > reach || ball.h > high || (dive && dive.t > 0.32 && ball.h > 44)) continue;
+    if (!ball.owner && speed > 120 && dx * ball.vx + dz * ball.vz > 0 && gap > PLR_R) continue;
+    ball.lastTeam = p.team; ball.lastTouch = p;
+    // Сильный удар или мяч на кончиках пальцев отводим в сторону от центра.
+    const fingertips = gap > reach * 0.9 && Math.abs(dz) > reach * 0.68;
+    if (!ball.owner && (speed > 930 || (speed > 420 && (fingertips || ball.h > 78)))) {
+      p.parryT = 0.24;
+      ball.vx = dir * speed * 0.27;
+      ball.vz = (ball.z < PITCH_W / 2 ? -1 : 1) * speed * 0.39;
+      ball.vh = 70 + speed * 0.08;
+      ball.cooldown = 0.09;
+      p.saveDelay = 0.36;
+      return true;
+    }
+    p.hands = true;
+    p.holdT = 0;
+    p.catchHeight = ball.h;
+    if (!dive) { p.dirx = dir; p.dirz = 0; }
+    p.vx = p.vz = 0;
+    ball.owner = p;
+    ball.cooldown = 0;
+    return true;
+  }
+  return false;
+}
+
+function holdSave(p, dt) {
+  p.holdT += dt;
+  if (p.dive) {
+    p.dive.t += dt;
+    if (p.dive.t >= GK_DIVE_TIME + GK_GETUP_TIME) {
+      p.dive = null;
+      p.dirx = p.team ? -1 : 1; p.dirz = 0;
+    }
+  }
+  const human = isHumanTeam(p.team);
+  if (!p.dive && human) {
+    const v = inputVectorFor(p), len = hyp(v.x, v.z);
+    if (len > 0.15) { p.dirx = v.x / len; p.dirz = v.z / len; }
+  }
+  if (p.holdT > (human ? 3.5 : 1.25)) {
+    p.dirx = p.team ? -1 : 1; p.dirz = 0;
+    doLob(p, 0.58);
+  }
+}
+
 function resolvePossession(dt) {
+  if (ball.owner?.hands || (ball.owner && keeperContact())) return;
   if (ball.owner) {
     // Попытки отбора соперниками
     const owner = ball.owner;
     for (const o of players) {
-      if (o.team === owner.team || isFrozen(o)) continue;
+      if (o.team === owner.team || isFrozen(o) || o.dive || o.saveDelay > 0) continue;
       // Мерим до МЯЧА, а не до соперника. Мяч при ведении вынесен на
       // DRIBBLE_AHEAD вперёд, а игроков разводит separatePlayers, не давая им
       // сойтись ближе PLR_R*1.7 — то есть радиус до соперника меньше этого
@@ -1039,13 +1117,10 @@ function resolvePossession(dt) {
     }
   } else if (ball.cooldown <= 0) {
     // Свободный мяч подбирает ближайший, кто до него дотягивается.
-    // Полевой берёт только из-под ног, вратарь — руками, дальше и выше.
     let best = null, bd = 1e9;
     for (const p of players) {
-      if (isFrozen(p)) continue;   // замороженные не подбирают мяч
-      const r = p.isGK ? GK_REACH : CTRL_R;
-      const maxH = p.isGK ? GOAL_DEPTH_H : 24;
-      if (ball.h > maxH) continue;
+      if (isFrozen(p) || p.dive || p.saveDelay > 0 || ball.h > 24) continue;
+      const r = CTRL_R;
       const d = dist(p, ball);
       if (d < r && d < bd) { bd = d; best = p; }
     }
@@ -1055,6 +1130,15 @@ function resolvePossession(dt) {
 
 function glueBall() {
   const o = ball.owner;
+  if (o.hands) {
+    const lift = clamp(o.holdT / 0.24, 0, 1);
+    ball.x = o.x + o.dirx * 22;
+    ball.z = o.z + o.dirz * 22;
+    ball.h = o.dive ? 9 : o.catchHeight + (48 - o.catchHeight) * lift;
+    ball.vx = ball.vz = ball.vh = 0;
+    clampInsideBoards(ball, BALL_R);
+    return;
+  }
   let bx = o.x + o.dirx * DRIBBLE_AHEAD;
   let bz = o.z + o.dirz * DRIBBLE_AHEAD;
   ball.x = bx; ball.z = bz;
@@ -1081,7 +1165,7 @@ let chaser = [null, null];
 let chaser2 = [null, null];
 
 function aiWithBall(p, dt) {
-  // Вратарь мяч не ведёт: подержал и выбил вперёд.
+  // Подбор ногами. Ловля в руки обрабатывается в holdSave.
   if (p.isGK) {
     p.holdT = (p.holdT || 0) + dt;
     p.dirx = p.team === 0 ? 1 : -1; p.dirz = 0;
@@ -1138,8 +1222,9 @@ function gkControl(p, dt) {
   if (p.dive) {
     p.dive.t += dt;
     if (p.dive.t < GK_DIVE_TIME) {
-      p.vx = p.dive.x * GK_DIVE_SPEED;
-      p.vz = p.dive.z * GK_DIVE_SPEED;
+      const speed = p.dive.speed * (1 - p.dive.t / GK_DIVE_TIME);
+      p.vx = p.dive.x * speed;
+      p.vz = p.dive.z * speed;
       p.x += p.vx * dt; p.z += p.vz * dt;
       clampInsideBoards(p, PLR_R);
     } else {
@@ -1153,24 +1238,28 @@ function gkControl(p, dt) {
 
   // --- решение о броске ---
   const pred = predictBallAtGoal(ownGoalX, 1.3);
-  if (pred && pred.t > 0.06 && pred.h < GOAL_DEPTH_H + 40 &&
-      pred.z > MOUTH_LO - 80 && pred.z < MOUTH_HI + 80) {
-    const gap = Math.abs(pred.z - p.z);
-    // Не мгновенный разгон: реально успевает меньше, чем скорость × время.
-    const canWalk = GK_SPEED * pred.t * 0.7 + GK_REACH;
-    if (gap > canWalk * 0.85) {
-      const dz = pred.z - p.z;
-      const dx = (ownGoalX + attackDir * 20) - p.x;
-      const m = hyp(dx, dz) || 1;
-      p.dive = { t: 0, x: dx / m, z: dz / m };
-      p.dirx = dx / m; p.dirz = dz / m;
+  if (pred && pred.h < GOAL_DEPTH_H + 20 && pred.z > MOUTH_LO - 35 && pred.z < MOUTH_HI + 35) {
+    const t = (p.x - ball.x) / ball.vx;
+    const dz = ball.z + ball.vz * t - p.z;
+    const height = ball.h + ball.vh * t - GRAV * t * t / 2;
+    if (t > 0 && t < 0.38 && (Math.abs(dz) > GK_REACH * 0.49 || height > 78)) {
+      const len = hyp(12, dz);
+      p.dive = { t: 0, x: attackDir * 12 / len, z: dz / len,
+        high: height > 55 ? 112 : 64,
+        speed: Math.min(GK_DIVE_SPEED, len / Math.max(0.08, t * (1 - t))) };
+      p.dirx = p.dive.x; p.dirz = p.dive.z;
+      return;
+    }
+    if (t > 0) {
+      moveTo(p, p.x, clamp(p.z + dz, MOUTH_LO, MOUTH_HI), GK_SPEED, dt);
+      p.dirx = attackDir; p.dirz = 0;
       return;
     }
   }
 
   // --- выход на мяч ---
   const freeNear = !ball.owner && dGoal < GK_RUSH_R && ball.h < 90;
-  const threat = ball.owner && ball.owner.team !== p.team && dGoal < GK_RUSH_R * 0.55;
+  const threat = ball.owner && ball.owner.team !== p.team && dGoal < GK_RUSH_R * 0.88;
   if (freeNear || threat) {
     // выбегаем только если мяч реально ближе к нам, чем к чужим
     let oppCloser = false;
@@ -1179,7 +1268,9 @@ function gkControl(p, dt) {
       if (dist(o, ball) < dist(p, ball) - 20) { oppCloser = true; break; }
     }
     if (!oppCloser || threat) {
-      moveTo(p, ball.x, ball.z, GK_SPEED * 1.45, dt);
+      const lead = Math.min(0.32, dist(p, ball) / (GK_SPEED * 1.45));
+      const out = clamp((ball.x + ball.vx * lead - ownGoalX) * attackDir, PLR_R, GK_OUT_MAX);
+      moveTo(p, ownGoalX + attackDir * out, clamp(ball.z + ball.vz * lead, MOUTH_LO - 90, MOUTH_HI + 90), GK_SPEED * 1.45, dt);
       return;
     }
   }
@@ -1189,7 +1280,7 @@ function gkControl(p, dt) {
   let vx = ball.x - gx, vz = ball.z - gz;
   const vm = hyp(vx, vz) || 1; vx /= vm; vz /= vm;
   const near = clamp((GK_RUSH_R * 3 - dGoal) / (GK_RUSH_R * 3 - GK_RUSH_R * 0.8), 0, 1);
-  const out = 30 + near * (GK_OUT_MAX - 30);
+  const out = 30 + near * (GK_OUT_MAX * 0.42 - 30);
   const tx = gx + vx * out;
   // По ширине одной биссектрисы мало: стоя у линии, вратарь смещался бы на
   // считанные сантиметры. Подмешиваем прямое слежение за мячом.
@@ -1307,7 +1398,7 @@ function kickoffReset(kickTeam) {
   for (const p of players) {
     p.x = p.home.x; p.z = p.home.z; p.vx = 0; p.vz = 0;
     p.dirx = p.team === 0 ? 1 : -1; p.dirz = 0;
-    p.dive = null; p.holdT = 0;
+    p.dive = null; p.holdT = 0; p.hands = false; p.saveDelay = 0; p.kickT = p.parryT = 0;
   }
   ball.x = PITCH_L / 2; ball.z = PITCH_W / 2; ball.h = 0;
   ball.vx = 0; ball.vz = 0; ball.vh = 0; ball.owner = null; ball.cooldown = 0.25;
@@ -1332,7 +1423,6 @@ function scoreGoal(who) {
   lastGoal = who;
   celebrateTeam = who === "you" ? 0 : 1;
   pendingKick = who === "you" ? 1 : 0;   // начинает пропустившая
-  goalSeq++;
   goalAt = { side: ball.x <= PITCH_L / 2 ? 0 : 1, z: ball.z, h: ball.h };
   scorer = ball.lastTouch || activeOf[celebrateTeam];
   celebrate = CELEBRATE_TIME;
@@ -1366,24 +1456,25 @@ function updateBallInNet(dt) {
   const back = right ? PITCH_L + GOAL_DEPTH - BALL_R : -GOAL_DEPTH + BALL_R;
   // Сетка гасит почти всё: мяч должен остаться лежать в воротах, а не
   // выскочить обратно на площадку и замереть на линии створа.
-  const NET_ABSORB = -0.06;
+  const NET_ABSORB = -0.13;
+  function impact(panel, speed) {
+    if (speed < 10) return;
+    netHits.push({ seq: ++netHitSeq, panel, side: right ? 1 : 0,
+      x: ball.x, z: ball.z, h: ball.h, power: Math.min(1, speed / 1000) });
+    if (netHits.length > 4) netHits.shift();
+  }
   const hitBack = right ? ball.x > back : ball.x < back;
   if (hitBack) {
     const speed = Math.abs(ball.vx);
     ball.x = back; ball.vx *= NET_ABSORB;
-    // Волну пускаем именно здесь: мяч долетает до задней сетки на 1.6 м позже,
-    // чем пересекает линию ворот, и качать её раньше — значит качать впустую.
-    if (speed > 60) {
-      netHitSeq++;
-      netHitAt = { side: right ? 1 : 0, z: ball.z, h: ball.h, power: Math.min(1, speed / 900) };
-    }
+    impact("back", speed);
   }
   if (right) { if (ball.x < line + BALL_R) { ball.x = line + BALL_R; ball.vx *= NET_ABSORB; } }
   else { if (ball.x > line - BALL_R) { ball.x = line - BALL_R; ball.vx *= NET_ABSORB; } }
   const zLo = MOUTH_LO + BALL_R, zHi = MOUTH_HI - BALL_R;
-  if (ball.z < zLo) { ball.z = zLo; ball.vz *= NET_ABSORB; }
-  else if (ball.z > zHi) { ball.z = zHi; ball.vz *= NET_ABSORB; }
-  if (ball.h > GOAL_DEPTH_H - BALL_R) { ball.h = GOAL_DEPTH_H - BALL_R; if (ball.vh > 0) ball.vh = 0; }
+  if (ball.z < zLo) { ball.z = zLo; impact("low", -ball.vz); ball.vz *= NET_ABSORB; }
+  else if (ball.z > zHi) { ball.z = zHi; impact("high", ball.vz); ball.vz *= NET_ABSORB; }
+  if (ball.h > GOAL_DEPTH_H - BALL_R) { ball.h = GOAL_DEPTH_H - BALL_R; if (ball.vh > 0) { impact("roof", ball.vh); ball.vh *= NET_ABSORB; } }
   if (hyp(ball.vx, ball.vz) < 4 && ball.h === 0) { ball.vx = 0; ball.vz = 0; }
 }
 
@@ -1391,6 +1482,7 @@ function stepCelebrate(dt) {
   updateBallInNet(dt);
   for (const p of players) {
     if (p === activeOf[myTeam] && isHumanTeam(myTeam)) { userMove(p, dt); continue; }
+    if (p.dive) { gkControl(p, dt); continue; }
     if (p.isGK) { moveTo(p, p.home.x, p.home.z, GK_SPEED * 0.5, dt); continue; }
     if (p.team === celebrateTeam) {
       // Убегают ОТ ворот к ближней бровке, а не толпятся в сетке: камера
@@ -1448,6 +1540,7 @@ function frame(ts) {
 function applyAction(a, team) {
   const p = activeOf[team];
   if (a === "switch" || a.type === "switch") { cycleActiveFor(team); return; }
+  if (p?.hands && (p.dive || p.holdT < 0.28)) return;
   if (a.type === "tackle") doTackle(p);
   else if (a.type === "pass") doPass(p, a.power);
   else if (a.type === "lob") doLob(p, a.power);
@@ -1489,14 +1582,23 @@ function step(dt) {
   // Ход всех игроков
   for (const p of players) {
     if (isFrozen(p)) { p.vx = 0; p.vz = 0; continue; }
-    if (p === activeOf[0] && isHumanTeam(0)) userMove(p, dt);
+    if (p.saveDelay > 0) p.saveDelay -= dt;
+    if (p.kickT > 0) p.kickT -= dt;
+    if (p.parryT > 0) p.parryT -= dt;
+    if (p.hands && ball.owner === p) holdSave(p, dt);
+    else if (p === activeOf[0] && isHumanTeam(0)) userMove(p, dt);
     else if (p === activeOf[1] && isHumanTeam(1)) userMove(p, dt);
     else if (ball.owner === p) aiWithBall(p, dt);
     else aiControl(p, dt);
   }
 
   // Мяч
-  if (!ball.owner) updateFreeBall(dt);
+  // Короткие шаги не дают сильному удару проскочить через руки за один кадр.
+  const steps = Math.max(1, Math.ceil(dt * 120));
+  for (let i = 0; !ball.owner && i < steps; i++) {
+    updateFreeBall(dt / steps);
+    if (keeperContact() || ball.x < 0 || ball.x > PITCH_L) break;
+  }
   resolvePossession(dt);
   if (ball.owner) glueBall();
   if (checkGoal()) return;   // гол перезапускает розыгрыш
@@ -1513,8 +1615,8 @@ function step(dt) {
 function followCamera(dt) {
   // Камера едет за мячом по длине и мягко следует по ширине: площадка Rush
   // слишком велика, чтобы держать её в кадре целиком.
-  // В празднование камера ведёт автора гола, а не мяч в сетке.
-  const focus = (celebrate > 0 && scorer) ? scorer : ball;
+  // Сначала показываем удар в сетку, затем празднование.
+  const focus = (celebrate > 0 && celebrate < CELEBRATE_TIME - 1.6 && scorer) ? scorer : ball;
   const target = camClamp(focus.x, celebrate > 0);
   camX += (target - camX) * Math.min(1, 2.6 * dt);
   const tz = clamp(focus.z, PITCH_W * 0.12, PITCH_W * 0.88);
@@ -1554,6 +1656,9 @@ function maybeSendSnapshot(dt) {
     r1(introT),
   ];
   for (const p of players) { a.push(r1(p.x), r1(p.z)); }
+  a.push(netHitSeq, netHits, players.filter(p => p.isGK).map(p =>
+    [p.id, p.dive, p.hands, p.dirx, p.dirz, p.parryT, p.holdT, p.catchHeight]),
+    players.map(p => p.kickT || 0));
   Net.send({ t: "s", a });
 }
 
@@ -1590,6 +1695,14 @@ function applySnapshot(a) {
     else { p.evx = 0; p.evz = 0; }
     p.tx = nx; p.tz = nz;
   }
+  if (a.length > k) {
+    netHitSeq = a[k++]; netHits = a[k++];
+    for (const [id, dive, hands, dx, dz, parryT, holdT, catchHeight] of a[k++]) {
+      const p = players[id];
+      Object.assign(p, { dive, hands, dirx: dx, dirz: dz, parryT, holdT, catchHeight });
+    }
+    for (const p of players) p.kickT = a[k][p.id];
+  }
   updateScoreHud();
 }
 
@@ -1622,11 +1735,11 @@ function smoothToTargets(dt) {
     p.vx = dt > 0 ? (p.x - ox) / dt : 0;
     p.vz = dt > 0 ? (p.z - oz) / dt : 0;
     const sp = hyp(p.vx, p.vz);
-    if (sp > 10) { p.dirx = p.vx / sp; p.dirz = p.vz / sp; p.runPhase += sp * dt * 0.06; }
+    if (sp > 10 && !p.hands && !p.dive) { p.dirx = p.vx / sp; p.dirz = p.vz / sp; p.runPhase += sp * dt * 0.06; }
   }
 
   // Мяч у своего игрока — ведём локально, чтобы дриблинг не отставал.
-  if (own && ball.owner === own) {
+  if (own && ball.owner === own && !own.hands) {
     glueBall();
   } else if (ball.tx != null) {
     ball.evx = (ball.evx || 0) * decay; ball.evz = (ball.evz || 0) * decay;
@@ -1652,7 +1765,7 @@ function guestFrame(dt) {
   }
   // Предсказание: свой игрок реагирует на джойстик сразу, не дожидаясь хоста.
   const own = activeOf[myTeam];
-  if (own && state === "playing") {
+  if (own && !own.hands && state === "playing") {
     const v = inputVector();
     moveActor(own, v.x, v.z, sprintHeld() ? SPRINT : SPEED, dt);
   }
@@ -1715,7 +1828,7 @@ function draw(dt) {
   Scene3D.render({
     players, ball, camX, camZ, active, state,
     introActive: state === "intro" && introT < INTRO_END - 0.1,
-    celebrating: celebrate > 0, celebrateTeam, netHitSeq, netHitAt,
+    celebrating: celebrate > 0, celebrateTeam, netHits,
   }, dt || 0);
   updateOverlays();
 }
@@ -1973,7 +2086,7 @@ window.addEventListener("keydown", (e) => {
 
 function beginMatch() {
   scoreYou = 0; scoreCpu = 0; timeLeft = MATCH_SECONDS; celebrate = 0; F = 0;
-  goalAt = null; scorer = null; netHitAt = null;
+  goalAt = null; scorer = null; netHits = [];
   if (el.howto) el.howto.hidden = true;
   updateScoreHud();
   const mm = Math.floor(MATCH_SECONDS / 60), ss = MATCH_SECONDS % 60;
