@@ -86,11 +86,6 @@ window.Scene3D = (function () {
     return pts;
   }
 
-  // Точка приходится на проём ворот? Там борта нет.
-  function inMouth(x, z) {
-    return (x < CORNER_R * 0.1 || x > L - CORNER_R * 0.1) && Math.abs(z - W / 2) < GOAL_HALF;
-  }
-
   // Несколько масштабов шума: пятна роста, следы стрижки и отдельные стебли.
   function turf(g, width, height, mx, my) {
     g.fillStyle = "#798282";
@@ -100,7 +95,11 @@ window.Scene3D = (function () {
     boxOutline(0, 16, 1).forEach(([x, z]) =>
       g.lineTo(mx + x / L * (width - 2 * mx), my + z / W * (height - 2 * my)));
     g.closePath();
+    const apron=(width-2*mx)*82/L, mouth=(height-2*my)*(GOAL_HALF+6)/W;
+    for (const x of [mx-apron,width-mx])
+      g.rect(x,height/2-mouth,apron,2*mouth);
     g.clip();
+    g.fillStyle="#34653a"; g.fillRect(0,0,width,height);
     const stripe = (width - 2 * mx) / 14;
     for (let i = 0; i < 14; i++) {
       const x = mx + stripe * i;
@@ -335,11 +334,6 @@ window.Scene3D = (function () {
       box(x + 3, 5.6, z - 0.5, 0.12, 0.1, 1.15, 0x37484e);
       box(x + 3, 5.54, z - 1, 0.42, 0.15, 0.85, 0xdddcd1);
     }
-    for (let i = -9; i <= 9; i++) {
-      if (i === 0) continue;
-      const x = halfL * i / 10, h = fenceTopY(L / 2 + x / S);
-      box(x, h / 2, halfW + 0.05, 0.09, h, 0.09, 0x263e48);
-    }
     // Кроны из перекрывающихся групп листьев с просветами.
     const foliage = [];
     function tree(x, z, size) {
@@ -440,87 +434,177 @@ window.Scene3D = (function () {
     return yard;
   }
 
-  function fenceTexture() {
-    const c = document.createElement("canvas");
-    c.width = c.height = 64;
-    const g = c.getContext("2d");
-    g.strokeStyle = "rgba(214,228,238,0.9)";
-    g.lineWidth = 5;
-    g.beginPath();
-    g.moveTo(-4, -4); g.lineTo(68, 68); g.moveTo(68, -4); g.lineTo(-4, 68);
-    g.stroke();
-    const t = new T.CanvasTexture(c);
-    t.wrapS = t.wrapT = T.RepeatWrapping;
-    return t;
+  // Одна текстура на четыре секции. Облезшая эмаль, следы от подошв,
+  // потёки от крепежа и грязь у цоколя остаются на месте при смене света.
+  function surface(w,h,paint) {
+    const canvas=document.createElement("canvas");
+    canvas.width=w; canvas.height=h;
+    paint(canvas.getContext("2d"),w,h);
+    const map=new T.CanvasTexture(canvas);
+    map.encoding=T.sRGBEncoding;
+    map.wrapS=map.wrapT=T.RepeatWrapping;
+    map.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
+    return map;
   }
 
-  /* Стенка по контуру коробки: борт или сетка. Строим одним мешем — полоса
-     треугольников вдоль контура, поэтому десятки сегментов не превращаются
-     в десятки вызовов отрисовки. Высоты — функции от мировой x, чтобы сетка
-     за воротами была выше, чем по бокам. */
-  function wallStrip(pts, yBottom, yTop, opts) {
-    // Дальняя прямая идёт от +x к -x. Вставляем границы проёма
-    // в контур, не меняя разметку и столкновения после закрытия створок.
-    const left = L / 2 - GATE_HALF / S, right = L / 2 + GATE_HALF / S;
-    const split = [];
-    pts.forEach((a, i) => {
-      split.push(a);
-      const b = pts[(i+1) % pts.length];
-      if (a[1] === W && b[1] === W)
-        for (const x of [right,left]) if (a[0] > x && b[0] < x) split.push([x,W]);
-    });
-    pts = split;
-    const skip = opts && opts.skipMouth;
-    const tile = (opts && opts.tile) || 100;   // мировых единиц на клетку текстуры
-    const pos = [], uv = [];
-    let run = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i], b = pts[(i + 1) % pts.length];
-      const seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      const u0 = run / tile, u1 = (run + seg) / tile;
-      run += seg;
-      if (a[1] === W && b[1] === W && a[0] <= right && b[0] >= left) continue;
-      if (skip && inMouth((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue;
-      const ax = (a[0] - L / 2) * S, az = (a[1] - W / 2) * S;
-      const bx = (b[0] - L / 2) * S, bz = (b[1] - W / 2) * S;
-      const ay0 = yBottom(a[0]), by0 = yBottom(b[0]);
-      const ay1 = yTop(a[0]), by1 = yTop(b[0]);
-      const va = (ay1 - ay0) / S / tile, vb = (by1 - by0) / S / tile;
-      pos.push(ax, ay0, az, bx, by0, bz, bx, by1, bz);
-      uv.push(u0, 0, u1, 0, u1, vb);
-      pos.push(ax, ay0, az, bx, by1, bz, ax, ay1, az);
-      uv.push(u0, 0, u1, vb, u0, va);
+  function grain(g,w,h,amount) {
+    const image=g.getImageData(0,0,w,h), data=image.data;
+    let seed=2371;
+    for (let i=0;i<data.length;i+=4) {
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      const v=(seed/4294967296-.5)*amount;
+      data[i]+=v; data[i+1]+=v; data[i+2]+=v;
     }
-    const geo = new T.BufferGeometry();
-    geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
-    geo.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
-    geo.computeVertexNormals();
-    return geo;
+    g.putImageData(image,0,0);
   }
 
-  // ---- Борта ----
-  function makeBoards() {
-    const grp = new T.Group();
-    const pts = boxOutline(0, 14, 6);
-    const hTop = BOARD_H * S, rail = hTop * 0.85;
-    grp.add(new T.Mesh(wallStrip(pts, () => 0, () => rail, { skipMouth: true }),
-      new T.MeshStandardMaterial({ color: 0x071c28, roughness: 0.8, side: T.DoubleSide })));
-    grp.add(new T.Mesh(wallStrip(pts, () => rail, () => hTop, { skipMouth: true }),
-      new T.MeshStandardMaterial({ color: 0x77919a, roughness: 0.6, side: T.DoubleSide })));
-    return grp;
+  function boardTexture() {
+    return surface(2048,256,(g,w,h)=>{
+      let seed=823;
+      const rand=()=>nr(++seed);
+      for (let j=0;j<4;j++) {
+        const x=j*512;
+        const tint=g.createLinearGradient(0,0,0,h);
+        tint.addColorStop(0,"#153342");
+        tint.addColorStop(.09,["#3a738f","#427e99","#477d95","#397897"][j]);
+        tint.addColorStop(.67,"#326782");
+        tint.addColorStop(1,"#122e3c");
+        g.fillStyle=tint; g.fillRect(x,0,512,h);
+      }
+      g.fillStyle="#c6d5cc"; g.fillRect(0,32,w,17);
+      g.fillStyle="#a5bec1"; g.fillRect(0,55,w,3);
+      g.fillStyle="#162b39"; g.fillRect(0,224,w,32);
+      g.fillStyle="#819197"; g.fillRect(0,223,w,2);
+      for(let i=0;i<3800;i++) {
+        const x=w*rand(), y=rand()*h;
+        g.fillStyle=rand()<.48 ? "#f8f2d80a" : "#10171b0d";
+        g.fillRect(x,y,rand()*8,rand()*90);
+      }
+      for(let i=0;i<1380;i++) {
+        const x=w*rand(), y=h*(1-rand()**2);
+        g.strokeStyle=["#0f1d276e","#cbd2c577","#141b2188","#d9dfcf38"][i%4];
+        g.lineWidth=.4+rand()*2.2;
+        g.beginPath(); g.moveTo(x,y);
+        g.lineTo(x+2+rand()**3*53,y+(rand()-.5)*14); g.stroke();
+      }
+      for(let j=0;j<4;j++) {
+        const x=j*512;
+        g.fillStyle="#112331"; g.fillRect(x,0,4,h);
+        g.fillStyle="#c2dae3a0"; g.fillRect(x+4,0,2,h);
+        for (const dx of [17,496]) for (const y of [16,130,208]) {
+          const cx=x+dx;
+          const stain=g.createLinearGradient(0,y,0,y+65);
+          stain.addColorStop(0,"#803f1d8c"); stain.addColorStop(1,"#74392000");
+          g.fillStyle=stain; g.fillRect(cx-2,y,4,35+rand()*30);
+          for (const [r,col,off] of [[5,"#122531",1],[3.6,"#8e9da0",0],[1.8,"#eef1d9",-1]]) {
+            g.fillStyle=col; g.beginPath(); g.arc(cx,y+off,r,0,Math.PI*2); g.fill();
+          }
+        }
+      }
+      grain(g,w,h,17);
+    });
   }
 
-  // ---- Сетка над бортами: по бокам «3 м», за воротами «5 м» ----
+  // Две оцинкованные проволоки с тёмной кромкой и бликом на переплетении.
+  function fenceTexture() {
+    return surface(128,128,g=>{
+      for (const sign of [-1,1]) {
+        for (const [width,color] of [[7,"#14282c"],[4,"#718988"],[1.7,"#d1dcd6"]]) {
+          g.strokeStyle=color; g.lineWidth=width; g.beginPath();
+          g.moveTo(-4,64-sign*68); g.lineTo(132,64+sign*68); g.stroke();
+        }
+      }
+    });
+  }
+
   function fenceTopY(wx) {
-    const t = Math.min(1, Math.max(0, (Math.abs(wx - L / 2) / (L / 2) - 0.55) / 0.4));
-    return (141 + t * t * (234 - 141)) * S;   // «3 м» по бокам, «5 м» за воротами
+    const t=Math.min(1,Math.max(0,(Math.abs(wx-L/2)/(L/2)-.55)/.4));
+    return (141+t*t*(234-141))*S;
   }
-  function makeFence() {
-    const geo = wallStrip(boxOutline(0, 14, 6), () => BOARD_H * S, fenceTopY, { tile: 47, skipMouth: true });
-    return new T.Mesh(geo, new T.MeshBasicMaterial({
-      map: fenceTexture(), transparent: true, opacity: 0.5,
-      side: T.DoubleSide, depthWrite: false,
-    }));
+
+  // Горизонтальные перекладины и опоры объединены в одну партию.
+  function frameBatch(parent,material) {
+    const matrices=[],colors=[];
+    return {
+      add(a,b,width,depth,color) {
+        const start=new T.Vector3(...a), delta=new T.Vector3(...b).sub(start);
+        const scale=new T.Vector3(width,delta.length()+.008,depth);
+        const center=start.addScaledVector(delta,.5);
+        const q=new T.Quaternion().setFromUnitVectors(new T.Vector3(0,1,0),delta.normalize());
+        matrices.push(new T.Matrix4().compose(center,q,scale));
+        colors.push(new T.Color(color).convertSRGBToLinear());
+      },
+      finish() {
+        const mesh=new T.InstancedMesh(new T.BoxGeometry(),material,matrices.length);
+        matrices.forEach((m,i)=>{mesh.setMatrixAt(i,m); mesh.setColorAt(i,colors[i]);});
+        mesh.castShadow=mesh.receiveShadow=true;
+        parent.add(mesh);
+      }
+    };
+  }
+
+  function makeEnclosure() {
+    const group=new T.Group();
+    const board=new T.MeshStandardMaterial({map:boardTexture(),side:T.DoubleSide,roughness:.72});
+    const steel=new T.MeshStandardMaterial({roughness:.48,metalness:.27});
+    const beams=frameBatch(group,steel);
+    const wire=new T.MeshBasicMaterial({map:fenceTexture(),transparent:true,
+      opacity:.8,side:T.DoubleSide,depthWrite:false});
+    const boards={pos:[],uv:[]}, fence={pos:[],uv:[]};
+    const h=BOARD_H*S, dark=0x304952, cap=0xb44b38;
+    let panel=0,run=0;
+    function strip(buf,a,b,base,topA,topB,u0,u1,vA,vB) {
+      const [x,z]=a,[X,Z]=b;
+      buf.pos.push(x,base,z, X,base,Z, X,topB,Z, x,base,z, X,topB,Z, x,topA,z);
+      buf.uv.push(u0,0,u1,0,u1,vB,u0,0,u1,vB,u0,vA);
+    }
+    function segment(a,b,backstop=false) {
+      const [x,z]=a,[X,Z]=b;
+      const len=Math.hypot(X-x,Z-z);
+      const top=fenceTopY(x/S+L/2), end=fenceTopY(X/S+L/2);
+      const base=backstop ? 0 : h;
+      if (!backstop) {
+        const u=(panel++%4)/4;
+        strip(boards,a,b,0,h,h,u,u+.25,1,1);
+        beams.add([x,h,z],[X,h,Z],.092,.092,cap);
+        beams.add([x,.047,z],[X,.047,Z],.094,.094,dark);
+      }
+      strip(fence,a,b,base,top,end,run/.245,(run+len)/.245,(top-base)/.245,(end-base)/.245);
+      run+=len;
+      beams.add([x,top,z],[X,end,Z],.054,.054,dark);
+      beams.add([x,base,z],[x,top,z],.081,.081,dark);
+      beams.add([x,top-.10,z],[x,top-.045,z],.092,.092,0x829396);
+    }
+    // Доходим точно до стоек ворот и петель калитки, включая скругления.
+    const outline=boxOutline(0,8,1).map(([x,z])=>[(x-L/2)*S,(z-W/2)*S]);
+    function line(a,b,backstop=false) {
+      const n=backstop ? 1 : Math.max(1,Math.round(Math.hypot(b[0]-a[0],b[1]-a[1])/2.38));
+      const at=t=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+      for (let i=0;i<n;i++) segment(at(i/n),at((i+1)/n),backstop);
+    }
+    outline.forEach((a,i)=>{
+      const b=outline[(i+1)%outline.length];
+      if (Math.abs(a[0]-b[0])<.001 && Math.abs(a[0])>halfL-.01) {
+        const sign=Math.sign(a[0]), z=sign*GOAL_HALF*S;
+        const left=[a[0],-z],right=[a[0],z],rear=a[0]+sign*2.15;
+        line(a,left); line(left,[rear,-z],true);
+        line([rear,-z],[rear,z],true); line([rear,z],right,true); line(right,b);
+      } else if (a[1]>halfW-.01 && b[1]>halfW-.01) {
+        line(a,[GATE_HALF,halfW]); line([-GATE_HALF,halfW],b);
+      } else line(a,b);
+    });
+    for (const [buf,material] of [[boards,board],[fence,wire]]) {
+      const geo=new T.BufferGeometry();
+      geo.setAttribute("position",new T.Float32BufferAttribute(buf.pos,3));
+      geo.setAttribute("uv",new T.Float32BufferAttribute(buf.uv,2));
+      geo.computeVertexNormals();
+      const mesh=new T.Mesh(geo,material);
+      mesh.castShadow=mesh.receiveShadow=buf===boards;
+      group.add(mesh);
+    }
+    beams.finish();
+    group.add(makeGate(board,wire));
+    return group;
   }
 
   // Цвет неба, рассеянный свет, основной источник и подсветка окон.
@@ -969,27 +1053,53 @@ window.Scene3D = (function () {
   // Рама выражённая и целиком уходит за линию, наружу коробки: спереди только
   // стойки с перекладиной, всё остальное — сзади. Сетка натянута по раме,
   // все четыре полотна реагируют на попадание мяча.
+  // Квадратная ячейка с узлом. Тёмная сторона шнура заметна на фоне окон.
   function netTexture() {
-    const c = document.createElement("canvas");
-    c.width = c.height = 64;
-    const g = c.getContext("2d");
-    g.strokeStyle = "rgba(255,255,255,0.95)";
-    g.lineWidth = 4;                 // толстая верёвка, а не паутина
-    for (let i = 0; i <= 2; i++) {
-      const t = i * 32;
-      g.beginPath(); g.moveTo(t, -2); g.lineTo(t, 66); g.stroke();
-      g.beginPath(); g.moveTo(-2, t); g.lineTo(66, t); g.stroke();
-    }
-    const t = new T.CanvasTexture(c);
-    t.wrapS = t.wrapT = T.RepeatWrapping;
-    return t;
+    // Отдельная маска прозрачности не даёт белым нитям темнеть в mip-уровнях.
+    const texture=surface(128,128,g=>{
+      g.fillStyle="#000"; g.fillRect(0,0,128,128);
+      for (let i=0;i<=2;i++) {
+        const c=i*64;
+        for (const [width,offset,color] of [[7,1,"#555555"],[5.6,0,"#ececec"],[2,-1,"#ffffff"]]) {
+          g.strokeStyle=color; g.lineWidth=width; g.beginPath();
+          g.moveTo(c+offset,0); g.lineTo(c+offset,128);
+          g.moveTo(0,c+offset); g.lineTo(128,c+offset); g.stroke();
+        }
+      }
+      for(let x=0;x<=128;x+=64) for(let y=0;y<=128;y+=64) {
+        g.fillStyle="#f1efe3"; g.beginPath(); g.arc(x,y,4.1,0,Math.PI*2); g.fill();
+        g.fillStyle="#a5a797"; g.fillRect(x-2,y+2,4,1);
+      }
+    });
+    texture.encoding=T.LinearEncoding;
+    return texture;
+  }
+
+  function postMaterial() {
+    const map=surface(128,512,(g,w,h)=>{
+      const enamel=g.createLinearGradient(0,0,0,h);
+      enamel.addColorStop(0,"#c4c6bd"); enamel.addColorStop(.06,"#ecece4");
+      enamel.addColorStop(.84,"#e6e5db"); enamel.addColorStop(1,"#92917f");
+      g.fillStyle=enamel; g.fillRect(0,0,w,h);
+      for (let i=0;i<420;i++) {
+        const x=nr(i*6.37)*w, y=(1-nr(i*1.67)**3)*h;
+        g.fillStyle=i%4 ? "#5b524540" : "#7c563d9c";
+        g.fillRect(x,y,1+nr(i)*3,1+nr(i*9)*5);
+      }
+      for(const y of [15,487]) {
+        g.fillStyle="#666d6b"; g.fillRect(0,y,w,2);
+        g.fillStyle="#f6f6eb"; g.fillRect(0,y+2,w,2);
+      }
+      grain(g,w,h,10);
+    });
+    return new T.MeshStandardMaterial({map,roughness:.43,metalness:.18,bumpMap:map,bumpScale:.0015});
   }
 
   const nets = [];
 
-  function makeGoal(gx, faceIn) {
+  function makeGoal(gx, faceIn, frameMat, netMat) {
     const grp = new T.Group();
-    const frameMat = new T.MeshStandardMaterial({ color: 0xf2f5f8, roughness: 0.45, metalness: 0.1 });
+    const hardware=frameBatch(grp,new T.MeshStandardMaterial({roughness:.43,metalness:.25}));
     const zLo = (MOUTH_LO - W / 2) * S, zHi = (MOUTH_HI - W / 2) * S;
     const mouth = zHi - zLo, midZ = (zLo + zHi) / 2;
     const H = GOAL_H * S;
@@ -999,7 +1109,13 @@ window.Scene3D = (function () {
     const bx = tx + depth;           // задняя плоскость
 
     const tube = (len, axis, x, y, z, r) => {
-      const m = new T.Mesh(new T.CylinderGeometry(r || R, r || R, len, 10), frameMat);
+      const geo=new T.CylinderGeometry(r || R,r || R,len,16);
+      if (axis!=="y") {
+        const uv=geo.attributes.uv;
+        for (let i=0;i<uv.count;i++) uv.setY(i,.17+.66*uv.getY(i));
+      }
+      const m = new T.Mesh(geo, frameMat);
+      m.castShadow=m.receiveShadow=true;
       if (axis === "z") m.rotation.x = Math.PI / 2;
       if (axis === "x") m.rotation.z = Math.PI / 2;
       m.position.set(x, y, z);
@@ -1019,10 +1135,24 @@ window.Scene3D = (function () {
     tube(mouth + R * 2, "z", tx, H, midZ);               // передняя перекладина
     tube(mouth, "z", bx, H, midZ, R * 0.75);             // задняя перекладина
 
-    const netMat = new T.MeshBasicMaterial({
-      map: netTexture(), transparent: true, opacity: 0.8,
-      side: T.DoubleSide, depthWrite: false,
-    });
+    // Пятки рамы, прижимные скобы и тёмные фиксаторы шнура за стойкой.
+    for (const z of [zLo,zHi]) {
+      for (const x of [tx,bx]) {
+        hardware.add([x,.008,z],[x,.052,z],.234,.23,0x546162);
+        for (const sign of [-1,1])
+          hardware.add([x+.081,.05,z+sign*.08],[x+.081,.074,z+sign*.08],.026,.026,0x9ea9ad);
+      }
+      hardware.add([bx,H-.43,z],[bx-.38*Math.sign(depth),H,z],.037,.037,0xbec5bf);
+      for(let i=1;i<9;i++) {
+        const y=H*i/9;
+        hardware.add([tx-faceIn*.048,y,z],[tx-faceIn*.099,y,z],.025,.06,0x556161);
+      }
+    }
+    for (let i=1;i<24;i++) {
+      const z=zLo+mouth*i/24;
+      hardware.add([tx-faceIn*.046,H,z],[tx-faceIn*.096,H,z],.021,.052,0x667474);
+    }
+    hardware.finish();
 
     // Панели в мировых координатах. Края пришиты к трубам рамы.
     function panel(name, origin, u, v, normal) {
@@ -1035,11 +1165,16 @@ window.Scene3D = (function () {
           const k = j * (cols + 1) + i;
           for (let axis = 0; axis < 3; axis++)
             pos.array[k * 3 + axis] = origin[axis] + u[axis] * i / cols + v[axis] * j / rows;
-          geo.attributes.uv.setXY(k, i / cols * w / 0.44, j / rows * h / 0.44);
+          // Целое число ячеек до шва. В покое полотно немного провисает.
+          const slack=Math.sin(Math.PI*i/cols)*Math.sin(Math.PI*j/rows);
+          pos.array[3*k+1]-=(name==="roof" ? .105 : .045)*slack;
+          if(name==="back") pos.array[3*k]-=faceIn*.125*slack;
+          geo.attributes.uv.setXY(k,i*.5,j*.5);
         }
       }
       const mesh = new T.Mesh(geo, netMat);
       mesh.frustumCulled = false;
+      mesh.renderOrder=1;
       grp.add(mesh);
       nets.push({ side: gx === 0 ? 0 : 1, name, pos, normal, cols, rows,
         base: pos.array.slice(), offset: new Float32Array(pos.count),
@@ -1097,17 +1232,19 @@ window.Scene3D = (function () {
   // Проём общей шириной 2,7 м, две створки открываются внутрь поля.
   const gateLeaves = [];
   const GATE_HALF = 1.35;
-  function makeGate() {
+  function makeGate(panel, wires) {
     const group = new T.Group();
     group.position.z = halfW;
     const frame = mat(0x415b63, 0.41);
-    const panel = mat(0x224755, 0.65);
-    const wires = new T.MeshBasicMaterial({ map: fenceTexture(), transparent: true,
-      opacity: 0.48, side: T.DoubleSide, depthWrite: false });
-    wires.map.repeat.set(GATE_HALF, 1.8);
+    const fittings=new T.MeshStandardMaterial({metalness:.4,roughness:.43});
     const bar = (parent, x, y, w, h, material) => {
       const obj = new T.Mesh(new T.BoxGeometry(w, h, 0.075), material);
+      if (material===panel) {
+        const uv=obj.geometry.attributes.uv;
+        for (let i=0;i<uv.count;i++) uv.setX(i,(uv.getX(i)+(x<0 ? 1 : 2))/4);
+      }
       obj.position.set(x, y, 0);
+      obj.castShadow=obj.receiveShadow=true;
       parent.add(obj);
     };
     for (const sign of [-1, 1]) {
@@ -1122,8 +1259,19 @@ window.Scene3D = (function () {
       bar(leaf, center, 2.78, GATE_HALF, 0.08, frame);
       bar(leaf, center * 1.94, 1.4, 0.07, 2.8, frame);
       const mesh = new T.Mesh(new T.PlaneGeometry(GATE_HALF - 0.1, 1.64), wires);
+      const uv=mesh.geometry.attributes.uv;
+      for (let i=0;i<uv.count;i++) uv.setXY(i,uv.getX(i)*5.1,uv.getY(i)*6.7);
       mesh.position.set(center, 1.94, 0);
       leaf.add(mesh);
+      const hinge=frameBatch(leaf,fittings);
+      for (const y of [.27,2.52]) {
+        hinge.add([0,y-.09,-.055],[0,y+.09,-.055],.06,.06,0x939c95);
+        hinge.add([0,y,-.048],[-sign*.17,y,-.048],.043,.03,0x536061);
+      }
+      const x=-sign*(GATE_HALF-.125);
+      hinge.add([x,.72,-.12],[x,.97,-.12],.036,.036,0x243131);
+      for (const y of [.72,.97]) hinge.add([x,y,-.12],[x,y,-.04],.036,.036,0x263336);
+      hinge.finish();
     }
     return group;
   }
@@ -1205,11 +1353,12 @@ window.Scene3D = (function () {
     showcase = menuGrass();
     scene.add(showcase);
     setLighting(1);
-    scene.add(makeBoards());
-    scene.add(makeFence());
-    scene.add(makeGate());
-    scene.add(makeGoal(0, 1));
-    scene.add(makeGoal(L, -1));
+    scene.add(makeEnclosure());
+    const enamel=postMaterial();
+    const cord=new T.MeshBasicMaterial({alphaMap:netTexture(),color:0xfffdf0,transparent:true,
+      opacity:.94,side:T.DoubleSide,depthWrite:false});
+    scene.add(makeGoal(0, 1, enamel, cord));
+    scene.add(makeGoal(L, -1, enamel, cord));
 
     // Мяч
     ballGroup = new T.Group();
