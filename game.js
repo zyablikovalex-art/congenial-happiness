@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 64;
+const APP_VERSION = 65;
 
 /* =========================================================================
    Футбол 5 на 5 — 3D (Three.js), альбомная ориентация.
@@ -118,8 +118,14 @@ function multiplayerAllowed() {
 }
 
 const canvas = document.getElementById("pitch");
-let camX = PITCH_L / 2; // центр камеры по длине поля (едет за мячом)
-let camZ = PITCH_W / 2; // фокус камеры по ширине (мягко следует за мячом)
+let camX = PITCH_L / 2, camZ = PITCH_W / 2;
+let panX = 0, panZ = 0, leadX = 0, leadZ = 0;
+let prevCamX = camX, prevCamZ = camZ;
+function resetCamera() {
+  prevCamX = camX = PITCH_L / 2;
+  prevCamZ = camZ = PITCH_W / 2;
+  panX = panZ = leadX = leadZ = 0;
+}
 
 function resize() {
   if (window.Scene3D) Scene3D.resize();
@@ -1596,8 +1602,8 @@ function kickoffReset(kickTeam) {
   ball.shotTeam = null;
   ball.owner = ball.lastTouch = starter;
   for (const p of players) p.controlT = 0;
-  camX = camClamp(PITCH_L / 2); // камера в центр без долгой прокрутки
-  camZ = PITCH_W / 2;
+  resetCamera();
+  rememberPose();
   resetCharge();
 }
 
@@ -1707,6 +1713,7 @@ function frame(ts) {
     accumulator += dt;
     while (accumulator >= SIM_DT && state === "playing") {
       accumulator -= SIM_DT;
+      rememberPose();
       F++;
       if (celebrate > 0) {
         celebrate = Math.max(0, celebrate - SIM_DT);
@@ -1806,18 +1813,38 @@ function step(dt) {
   if (netMode === "host") maybeSendSnapshot(dt);
 }
 
-// Камера едет за мячом по длине поля (плавно) и мягко следит по ширине.
-// Вызывается и хостом, и гостем — гость ведёт её по присланному мячу.
+// Два соседних такта для плавной отрисовки и на экранах быстрее 60 Гц.
+function rememberPose() {
+  prevCamX = camX; prevCamZ = camZ;
+  for (const p of players) {
+    p.prevX = p.x; p.prevZ = p.z; p.prevPhase = p.runPhase;
+  }
+  ball.prevX = ball.x; ball.prevZ = ball.z; ball.prevH = ball.h;
+}
+
+// При ведении следим за корпусом. Касания мяча не влияют на панораму.
+// Отдельно фильтруем опережение, чтобы смена владельца не меняла скорость камеры скачком.
 function followCamera(dt) {
-  // Камера едет за мячом по длине и мягко следует по ширине: площадка Rush
-  // слишком велика, чтобы держать её в кадре целиком.
-  // Сначала показываем удар в сетку, затем празднование.
-  const focus = (celebrate > 0 && celebrate < CELEBRATE_TIME - 1.6 && scorer) ? scorer : ball;
-  const ahead = celebrate > 0 ? 0 : clamp(ball.vx * 0.24, -170, 170);
-  const target = camClamp(focus.x + ahead, celebrate > 0);
-  camX += (target - camX) * Math.min(1, 4.5 * dt);
-  const tz = clamp(focus.z, PITCH_W * 0.12, PITCH_W * 0.88);
-  camZ += (tz - camZ) * Math.min(1, 2.0 * dt);
+  const focus = celebrate > 0
+    ? (celebrate < CELEBRATE_TIME - 1.6 && scorer) || ball
+    : ball.owner || ball;
+  const carry = focus !== ball;
+  const k = 1 - Math.exp(-(carry ? 7 : 12) * dt);
+  const ahead = celebrate > 0 ? 0 : carry ? 0.30 : 0.17;
+  leadX += (clamp(focus.vx * ahead, -185, 185) - leadX) * k;
+  leadZ += (clamp(focus.vz * ahead, -135, 135) - leadZ) * k;
+
+  // Аналитический шаг пружины с критическим затуханием по обеим осям.
+  const x = camClamp(focus.x + leadX, celebrate > 0);
+  const z = clamp(focus.z + leadZ, PITCH_W * 0.12, PITCH_W * 0.88);
+  const omega = celebrate > 0 ? 7 : carry ? 9 : 12;
+  const decay = Math.exp(-omega * dt);
+  const dx = camX - x, dz = camZ - z;
+  const ux = (panX + omega * dx) * dt, uz = (panZ + omega * dz) * dt;
+  camX = x + (dx + ux) * decay;
+  camZ = z + (dz + uz) * decay;
+  panX = (panX - omega * ux) * decay;
+  panZ = (panZ - omega * uz) * decay;
 }
 
 function updateClock() {
@@ -1891,6 +1918,7 @@ function applySnapshot(a) {
   const kickoff = state !== "playing" && st === "playing";
   const good = !kickoff && dtSnap > 0.005 && dtSnap < 0.5;
   if (kickoff) {
+    resetCamera();
     ball.x = ball.tx; ball.z = ball.tz;
     ball.evx = ball.evz = 0;
   }
@@ -2032,7 +2060,8 @@ function onNetMessage(m) {
 function setStateFromNet(st) {
   if (st === "intro") {
     introWhistled = false; lastStepSound = 0;
-    ball.x = camX = PITCH_L / 2; ball.z = camZ = PITCH_W / 2;
+    resetCamera();
+    ball.x = camX; ball.z = camZ;
     ball.vx = ball.vz = 0;
     updateWalkOn(0);
     MatchAudio.start();
@@ -2105,8 +2134,10 @@ function draw(dt) {
       if (i % 4 === 0) guide.points.push({ x: b.x, z: b.z, h: b.h });
     }
   }
-  Scene3D.render({ guide,
-    players, ball, camX, camZ, active, state,
+  const alpha = state === "playing" && netMode !== "guest" ? clamp(accumulator / SIM_DT, 0, 1) : 1;
+  Scene3D.render({ guide, alpha,
+    players, ball, camX: prevCamX + (camX - prevCamX) * alpha,
+    camZ: prevCamZ + (camZ - prevCamZ) * alpha, active, state,
     introT,
     celebrating: celebrate > 0, celebrateTeam, netHits,
   }, dt || 0);

@@ -548,12 +548,15 @@ window.Scene3D = (function () {
     focusMarker.visible = !!gs.active && gs.state === "playing" && !gs.celebrating;
     if (focusMarker.visible) {
       const p = gs.active;
-      focusMarker.position.set((p.x - L / 2) * S, 2.29 + 0.06 * Math.sin(sceneTime * 5), (p.z - W / 2) * S);
+      focusMarker.position.set((lerp(p.prevX ?? p.x,p.x,gs.alpha) - L / 2) * S, 2.29 + 0.06 * Math.sin(sceneTime * 5), (lerp(p.prevZ ?? p.z,p.z,gs.alpha) - W / 2) * S);
     }
     const dir = gs.guide;
     aimDots.visible = !!dir;
     if (!dir) return;
     const m = new T.Matrix4();
+    const ball = gs.ball;
+    aimDots.position.set(((ball.prevX ?? ball.x) - ball.x)*(1-gs.alpha)*S,0,
+      ((ball.prevZ ?? ball.z) - ball.z)*(1-gs.alpha)*S);
     aimDots.count = 0;
     for (const {x, z, h} of dir.points) {
       if (x < 0 || x > L || z < 0 || z > W) break;
@@ -687,9 +690,105 @@ window.Scene3D = (function () {
   }
 
   // ---- Модель футболиста и форма ----
-  function cyl(r1, r2, h, color) {
-    const m = new T.Mesh(new T.CylinderGeometry(r1, r2, h, 10), mat(color));
-    return m;
+  // Одна геометрия на подвижный сегмент. Профиль идёт снизу вверх,
+  // каждая строка задаёт высоту, полуоси и смещение центра вдоль Z.
+  const athleteMaterial = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.78 });
+  function geometryBuilder(parent) {
+    const xyz = [], rgb = [], indices = [];
+    function vertex(x,y,z,color) {
+      xyz.push(x,y,z);
+      rgb.push(color.r,color.g,color.b);
+    }
+    function rings(rows, segments, point) {
+      const start = xyz.length / 3;
+      for (let j = 0; j < rows; j++) for (let i = 0; i < segments; i++) {
+        point(j, i * Math.PI * 2 / segments);
+        if (!j) continue;
+        const a = start + (j-1)*segments + i;
+        const b = start + (j-1)*segments + (i+1)%segments;
+        indices.push(a,b,a+segments, b,b+segments,a+segments);
+      }
+    }
+    function section(hex, rows, x = 0, segments = 12) {
+      const color = linear(hex);
+      rings(rows.length, segments, (j, a) => {
+        const [y, w, d, z = 0] = rows[j];
+        vertex(x+w*Math.sin(a),y,z+d*Math.cos(a),color);
+      });
+    }
+    function oval(hex,x,y,z,w,h,d) {
+      const rows = [];
+      for (let i = 0; i <= 6; i++) {
+        const t = Math.PI*i/6;
+        rows.push([y-h*Math.cos(t),w*Math.sin(t),d*Math.sin(t),z]);
+      }
+      section(hex,rows,x,10);
+    }
+    function anatomy([positions, faces], point, mirror = false) {
+      const start = xyz.length / 3;
+      for (let i=0; i<positions.length; i+=3)
+        point(positions[i]/1000,positions[i+1]/1000,positions[i+2]/1000);
+      for (let i=0; i<faces.length; i+=3)
+        indices.push(start+faces[i],start+faces[i+(mirror?2:1)],start+faces[i+(mirror?1:2)]);
+    }
+    function finish() {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute("position",new T.Float32BufferAttribute(xyz,3));
+      geo.setAttribute("color",new T.Float32BufferAttribute(rgb,3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      parent.add(new T.Mesh(geo,athleteMaterial));
+    }
+    return { vertex, rings, section, oval, anatomy, finish };
+  }
+
+  function linear(hex) { return new T.Color(hex).convertSRGBToLinear(); }
+
+  function makeHead(parent, skin, id) {
+    const b = geometryBuilder(parent);
+    const hair = [0x261d1a,0x513327,0x181416,0x63442b,0x211916,0x3f281e][id%6];
+    const complexion = linear(skin), roots = linear(hair);
+    const width = 0.103 + 0.009*nr(3+id);
+    const style = id%4;
+    const beard = [0.35,0,0.12,0.69,0,0.15,0.6,0.08,0.3,0][id];
+    function hairline(x,z) {
+      return 8.31 + 0.51*Math.tanh((z-0.69)*3) + 0.028*Math.sin(6*x+id);
+    }
+    const face = [1,6,8].includes(id) ? AthleteAnatomy.headC :
+      [2,4,9].includes(id) ? AthleteAnatomy.headB : AthleteAnatomy.head;
+    b.anatomy(face,(x,y,z) => {
+      const c = complexion.clone();
+      const ax = Math.abs(x);
+      if (y < 7.24) c.multiplyScalar(0.74);
+      if (z > 1.24 && ax < 0.54) {
+        if (y > 8.04 && y < 8.36) c.multiplyScalar(0.62);
+        if (Math.abs(y-8.37+0.34*(ax-0.30)**2) < 0.052 && ax > 0.095) c.lerp(roots,0.94);
+        if (Math.abs(y-7.52) < 0.085 && ax < 0.255) c.lerp(linear(0x7d3931),0.52);
+      }
+      if (y>7.05 && y<7.47+0.52*ax && z>0.58 && (ax>0.24 || y<7.4))
+        c.lerp(roots,beard);
+      if (y>hairline(x,z) && (ax<0.745 || y>8.34)) c.lerp(roots,0.96);
+      if (y<6.95) x *= .64 + .36*smooth((y-6.55)/.4);
+      b.vertex(x*width,(y-6.75)*0.103,(z-0.37)*0.098,c);
+    });
+    for (const sign of [-1,1]) {
+      const x = sign*0.031;
+      b.oval(0xc0ad96,x,0.151,0.092,0.016,0.015,0.017);
+      b.oval(0x291e18,x,0.149,0.107,0.0056,0.0056,0.0024);
+    }
+    // Объём стрижки над черепом, короткие виски и пряди на макушке.
+    if (style !== 0) b.rings(11,32,(j,a) => {
+      const u = j/10, sx = Math.sin(a), cz = Math.cos(a);
+      const base = Math.acos(Math.max(-1,Math.min(1,(hairline(sx*.73,.55+cz)-8.28)/1.07)));
+      const t = Math.min(base,1.14+0.18*cz)*(1-u);
+      const wave = Math.sin(13*a + u*2.7 + id);
+      const volume = [0,0.12,0.07,0.21][style] * Math.sin(u*2.2);
+      const r = Math.sin(t)*(1 + volume + 0.025*wave);
+      const c = roots.clone().multiplyScalar(0.82+0.24*wave+u*0.22);
+      b.vertex(width*(0.746*r*sx + (style === 3 ? 0.19*u : 0)),
+        (1.53 + (1.08+volume)*Math.cos(t))*0.103, 0.017+0.101*r*cz,c);
+    });
+    b.finish();
   }
   function jersey(kit, number) {
     const canvas = document.createElement("canvas");
@@ -702,7 +801,16 @@ window.Scene3D = (function () {
     ctx.fillStyle = "#ffffffde";
     for (const x of [128, 384]) ctx.fillRect(x - 6, 0, 12, 256);
     ctx.fillRect(0, 240, 512, 5);
-    ctx.fillRect(40, 56, 20, 24);
+    ctx.beginPath();
+    ctx.moveTo(32,61); ctx.lineTo(53,61); ctx.lineTo(52,79);
+    ctx.lineTo(42,86); ctx.lineTo(33,79); ctx.fill();
+    ctx.fillStyle = "#16304a"; ctx.font = "bold 17px sans-serif";
+    ctx.fillText("М",35,77);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 31px sans-serif";
+    for (const x of [0,512]) {
+      ctx.textAlign = "center"; ctx.fillText(number,x,123);
+    }
     ctx.textAlign = "center";
     ctx.font = "bold 136px sans-serif";
     ctx.fillText(number, 256, 175);
@@ -710,34 +818,35 @@ window.Scene3D = (function () {
     ctx.fillText("МОСКВА", 256, 49);
     const map = new T.CanvasTexture(canvas);
     map.encoding = T.sRGBEncoding;
-    const geo = new T.CylinderGeometry(1, 1, 0.52, 18, 5);
+    const profile = [
+      [.066,.186,.133],[.087,.188,.132],[.128,.175,.124],[.156,.18,.13],
+      [.19,.171,.122],[.26,.172,.12],[.36,.196,.135],[.43,.215,.149],
+      [.48,.224,.146],[.538,.222,.123],[.56,.198,.115],[.595,.117,.091],[.61,.081,.08]
+    ];
+    const sides = 26;
+    const geo = new T.CylinderGeometry(1,1,1,sides,profile.length-1,true);
     const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const row = Math.round((pos.getY(i) + 0.26) / 0.104);
-      pos.setX(i, pos.getX(i) * [0.18, 0.17, 0.18, 0.21, 0.23, 0.19][row]);
-      pos.setZ(i, pos.getZ(i) * [0.13, 0.115, 0.12, 0.14, 0.14, 0.11][row]);
+    for (let i=0; i<pos.count; i++) {
+      const row = profile.length-1-Math.floor(i/(sides+1));
+      const [y,rx,rz] = profile[row];
+      const a = i%(sides+1)*Math.PI*2/sides;
+      const crease = row < 6 ? Math.sin(a*7+row*.36)*.006 : 0;
+      pos.setXYZ(i,Math.sin(a)*(rx+crease),y-.335,Math.cos(a)*(rz+crease));
+      geo.attributes.uv.setY(i,(y-.066)/.544);
     }
     geo.computeVertexNormals();
     return new T.Mesh(geo, new T.MeshStandardMaterial({ map, roughness: 0.76 }));
   }
 
+  const HIP = 0.88, THIGH = 0.413, SHIN = 0.398;
   function makePlayer({ team, isGK, id }) {
     const skin = [0xcb8d65, 0xf2bd94, 0x94583c, 0xe9a777, 0x77412e][id % 5];
-    const hairColor = [0x291e17, 0x503225, 0x1e1814, 0x93673d][id % 4];
-    function oval(parent, color, x, y, z, w, h, d) {
-      const mesh = new T.Mesh(new T.SphereGeometry(1, 12, 8), mat(color, 0.65));
-      mesh.scale.set(w, h, d);
-      mesh.position.set(x, y, z);
-      parent.add(mesh);
-      return mesh;
-    }
     const kit = isGK ? COL.gk[team] : COL.team[team];
     const g = new T.Group();
     g.rotation.order = "YXZ";   // сперва разворот по Y, потом наклон по X
     const parts = {};
 
-    const HIP = 0.83, THIGH = 0.395, SHIN = 0.375, TORSO = 0.52;
-    const shoulderY = HIP + TORSO;
+
 
     // Контактная тень под ногами
     const shadow = new T.Mesh(new T.CircleGeometry(0.26, 14),
@@ -751,67 +860,86 @@ window.Scene3D = (function () {
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; ring.visible = false;
     g.add(ring); parts.ring = ring;
 
-    function leg(sx) {
-      const hip = new T.Group(); hip.position.set(sx, HIP, 0);
-      const thigh = cyl(0.096, 0.071, THIGH, skin);
-      thigh.position.y = -THIGH / 2; hip.add(thigh);
-      const shorts = cyl(0.106, 0.112, 0.22, kit.shorts);
-      shorts.position.y = -0.07; hip.add(shorts);
-      const knee = new T.Group(); knee.position.y = -THIGH;
-      oval(knee, skin, 0, 0, 0, 0.071, 0.079, 0.073);
-      const shin = cyl(0.075, 0.043, SHIN, kit.socks);
-      shin.position.y = -SHIN / 2; knee.add(shin);
-      const trim = cyl(0.077, 0.076, 0.024, 0xffffff);
-      trim.position.y = -0.04; knee.add(trim);
-      oval(knee, id % 3 ? COL.boot : 0xf49635, 0, -SHIN, 0.059, 0.067, 0.062, 0.14);
-      hip.add(knee); g.add(hip);
-      return { hip, knee };
+    const boot = [0x18202d,0xf5ebd7,0xf78a29,0x151720,0xb4e442][id%5];
+    const trim = isGK ? kit.shorts : 0xf6f6ed;
+    const hips = geometryBuilder(g);
+    hips.section(kit.shorts,[[HIP-.107,.05,.058],[HIP-.04,.168,.104],[HIP+.028,.19,.127,-.008],[HIP+.115,.166,.117]]);
+    hips.finish();
+    function leg(sign) {
+      const hip = new T.Group(), knee = new T.Group(), foot = new T.Group();
+      hip.position.set(sign*0.099,HIP,0);
+      knee.position.y = -THIGH;
+      foot.position.y = -SHIN;
+      g.add(hip); hip.add(knee); knee.add(foot);
+      const thigh = geometryBuilder(hip);
+      thigh.section(skin,[[-THIGH-.035,.045,.045],[-THIGH,.063,.071],[-.335,.066,.075],
+        [-.27,.079,.09],[-.19,.094,.107],[-.09,.098,.112]]);
+      thigh.section(kit.shorts,[[-.215,.091,.109],[-.209,.109,.127],[-.155,.108,.125],
+        [-.07,.107,.136,-.008],[.018,.095,.135,-.012],[.08,.068,.099]]);
+      thigh.section(trim,[[-.197,.11,.128],[-.185,.11,.128]]);
+      thigh.finish();
+      const calf = geometryBuilder(knee);
+      calf.oval(skin,0,-.013,.003,.065,.076,.073);
+      calf.section(kit.socks,[[-SHIN-.01,.036,.047],[-.34,.04,.05,-.005],
+        [-.27,.044,.058,-.014],[-.185,.064,.08,-.021],[-.132,.068,.081,-.017],
+        [-.086,.063,.072,-.009],[-.044,.067,.071],[-.04,.061,.068]]);
+      for (const y of [-.082,-.061])
+        calf.section(trim,[[y,.067,.074,-.005],[y+.011,.068,.073,-.004]]);
+      calf.finish();
+      const shoe = geometryBuilder(foot);
+      shoe.section(boot,[[-.057,.057,.137,.064],[-.039,.061,.14,.065],
+        [-.014,.06,.125,.054],[.009,.055,.086,.02],[.037,.048,.055,-.008],[.041,.039,.049,-.008]]);
+      shoe.section(0x282731,[[-.069,0,0,.065],[-.068,.055,.134,.065],[-.055,.059,.139,.065]]);
+      for (let i=0;i<3;i++) shoe.oval(trim,0,.022-i*.009,.046+i*.021,.035,.006,.007);
+      shoe.finish();
+      return { hip, knee, foot };
     }
-    const left = leg(-0.098), right = leg(0.098);
-    parts.legL = left.hip; parts.kneeL = left.knee;
-    parts.legR = right.hip; parts.kneeR = right.knee;
-    oval(g, kit.shorts, 0, HIP + 0.03, 0, 0.2, 0.113, 0.139);
-    const upperStart = g.children.length;
-    const torso = jersey(kit, [1, 4, 6, 9, 10][id % 5]);
-    torso.position.y = HIP + TORSO / 2 + 0.07; g.add(torso);
-    oval(g, kit.shirt, 0, shoulderY, 0, 0.255, 0.095, 0.129);
-    const neck = cyl(0.062, 0.075, 0.16, skin);
-    neck.position.y = shoulderY + 0.13; g.add(neck);
-    const collar = cyl(0.078, 0.096, 0.027, 0xffffff);
-    collar.position.y = shoulderY + 0.096; g.add(collar);
+    const left = leg(-1), right = leg(1);
+    parts.legL = left.hip; parts.kneeL = left.knee; parts.footL = left.foot;
+    parts.legR = right.hip; parts.kneeR = right.knee; parts.footR = right.foot;
 
-    function arm(sx) {
-      const sh = new T.Group(); sh.position.set(sx, shoulderY, 0);
-      oval(sh, kit.shirt, 0, -0.055, 0, 0.082, 0.135, 0.095);
-      const up = cyl(0.066, 0.05, 0.26, isGK ? kit.shirt : skin);
-      up.position.y = -0.18; sh.add(up);
-      const elbow = new T.Group(); elbow.position.y = -0.29;
-      const fore = cyl(0.056, 0.036, 0.27, isGK ? kit.shirt : skin);
-      fore.position.y = -0.13; elbow.add(fore);
-      const palm = oval(elbow, isGK ? 0xf5f6ef : skin, 0, -0.31, 0,
-        isGK ? 0.073 : 0.044, 0.095, isGK ? 0.068 : 0.042);
-      sh.add(elbow); g.add(sh);
+    const upper = parts.upper = new T.Group();
+    upper.position.y = HIP;
+    g.add(upper);
+    const torso = jersey(kit, [1,4,6,9,10][id%5]);
+    torso.position.y = 0.335; upper.add(torso);
+    const chest = geometryBuilder(upper);
+    chest.section(trim,[[.6,.107,.094],[.619,.089,.083],[.624,.069,.074]]);
+    chest.section(skin,[[.598,.079,.075],[.66,.064,.067],[.716,.063,.064]]);
+    chest.finish();
+    parts.head = new T.Group();
+    parts.head.position.set(0,.622,.005);
+    upper.add(parts.head);
+    makeHead(parts.head,skin,id);
+    function arm(sign) {
+      const sh = new T.Group(), elbow = new T.Group(), palm = new T.Group();
+      sh.position.set(sign*.195,.492,0);
+      elbow.position.y = -.303;
+      palm.position.set(0,-.331,.012);
+      upper.add(sh); sh.add(elbow); elbow.add(palm);
+      const b = geometryBuilder(sh);
+      const sleeve = isGK ? kit.shirt : skin;
+      b.section(sleeve,[[-.33,.034,.035],[-.303,.047,.05],[-.258,.048,.052],
+        [-.196,.06,.072],[-.146,.065,.074],[-.07,.063,.066]]);
+      b.section(kit.shirt,[[-.168,.064,.077],[-.162,.08,.092],[-.094,.083,.101],
+        [-.025,.078,.099],[.022,.069,.089],[.055,.046,.067],[.071,0,0]]);
+      b.section(trim,[[-.16,.081,.093],[-.146,.082,.095]]);
+      b.finish();
+      const fore = geometryBuilder(elbow);
+      fore.section(sleeve,[[-.263,.03,.037],[-.207,.034,.042],[-.132,.044,.051],
+        [-.075,.054,.059],[-.028,.049,.054],[.018,.045,.046],[.043,.018,.02]]);
+      if (isGK || (id+sign)%3 === 0)
+        fore.section(0xfaf5e9,[[-.264,.034,.042],[-.217,.038,.045]]);
+      const color = linear(isGK ? 0xf4f3e7 : skin);
+      fore.anatomy(AthleteAnatomy.hand,(x,y,z) => {
+        fore.vertex(sign*x*(isGK ? .131 : .092),-.253+y*.089,z*(isGK ? .12 : .087),color);
+      },sign<0);
+      fore.finish();
       sh.userData = { elbow, palm };
       return sh;
     }
-    parts.armL = arm(-0.225); parts.armR = arm(0.225);
-    const y = shoulderY + 0.28;
-    oval(g, skin, 0, y, 0.026, 0.111, 0.148, 0.12);
-    oval(g, skin, 0, y - 0.018, 0.14, 0.019, 0.028, 0.023);
-    for (const sign of [-1, 1]) {
-      oval(g, skin, sign * 0.107, y - 0.002, 0.018, 0.018, 0.034, 0.022);
-      oval(g, hairColor, sign * 0.043, y + 0.008, 0.136, 0.013, 0.008, 0.009);
-    }
-    const hair = oval(g, hairColor, 0, y + 0.068, -0.001, 0.12, 0.094 + id % 3 * 0.016, 0.137);
-    hair.rotation.x = -0.35;
-    hair.rotation.z = id % 2 ? 0.15 : -0.08;
-    parts.upper = new T.Group();
-    parts.upper.position.y = HIP;
-    for (const child of g.children.slice(upperStart)) {
-      child.position.y -= HIP;
-      parts.upper.add(child);
-    }
-    g.add(parts.upper);
+    parts.armL = arm(-1); parts.armR = arm(1);
+    g.scale.set(0.96 + nr(id+13)*0.11, isGK ? 1.04 : 0.96+nr(id+9)*0.065, 1);
     g.userData.parts = parts;
     return g;
   }
@@ -1104,9 +1232,34 @@ window.Scene3D = (function () {
 
   // ---- Обновление игрока ----
   function lerp(a, b, t) { return a + (b - a) * t; }
-  function updatePlayer(g, p, active, playing, cheering, dt, charge, intro) {
+  // Бедро, колено и наклон подошвы к газону в восьми фазах шага.
+  // Между фазами — кубическая интерполяция с непрерывной скоростью.
+  const gait = [
+    [-.49,.28,-.09], [-.36,.63,0], [.02,.42,.18], [.39,.53,.85],
+    [.33,1.15,1.39], [-.19,1.83,1.58], [-.86,1.48,.86], [-.91,.76,.14]
+  ];
+  function stridePose(leg,knee,foot,phase,amplitude) {
+    const key = phase*4/Math.PI;
+    const i = Math.floor(key), t = key-i;
+    function curve(k) {
+      const a = gait[(i+7)%8][k], b = gait[i%8][k];
+      const c = gait[(i+1)%8][k], d = gait[(i+2)%8][k];
+      return b + .5*t*(c-a + t*(2*a-5*b+4*c-d + t*(3*(b-c)+d-a)));
+    }
+    const hip = leg.rotation.x = lerp(-.10,curve(0),amplitude);
+    const flex = knee.rotation.x = lerp(.20,curve(1),amplitude);
+    const pitch = curve(2)*amplitude;
+    foot.rotation.x = pitch-hip-flex;
+    // Высота таза при опоре на пятку или носок.
+    const tip = Math.sin(pitch) * (pitch > 0 ? .19 : -.06);
+    return THIGH*Math.cos(hip) + SHIN*Math.cos(hip+flex) + .068*Math.cos(pitch) + tip;
+  }
+
+  function updatePlayer(g, p, active, playing, cheering, dt, charge, intro, alpha, ball) {
     const parts = g.userData.parts;
-    const tx = (p.x - L / 2) * S, tz = (p.z - W / 2) * S;
+    const tx = (lerp(p.prevX ?? p.x,p.x,alpha) - L / 2) * S;
+    const tz = (lerp(p.prevZ ?? p.z,p.z,alpha) - W / 2) * S;
+    const ph = lerp(p.prevPhase ?? p.runPhase,p.runPhase,alpha);
     g.position.x = tx; g.position.z = tz;
 
     const spd = Math.hypot(p.vx, p.vz);
@@ -1124,8 +1277,22 @@ window.Scene3D = (function () {
     g.rotation.y += d * (intro || !parts.oriented ? 1 : blend);
     parts.oriented = true;
     const lean = p.hands || p.dive ? 0 : pace;
-    parts.upper.rotation.x = lean * 0.20;
-    parts.upper.rotation.y = Math.sin(p.runPhase) * lean * 0.20;
+    const idle = Math.max(0, 1 - pace*4);
+    const ready = p.hands || p.dive ? 0 : idle * (p.isGK && playing ? 0.32 : 0.105);
+    parts.upper.rotation.x = lean * 0.20 + ready * 0.72;
+    parts.legL.rotation.z = -ready * 0.6;
+    parts.legR.rotation.z = ready * 0.6;
+    parts.footL.rotation.y = -0.15 * idle;
+    parts.footR.rotation.y = 0.15 * idle;
+    parts.upper.rotation.y = Math.sin(ph) * lean * 0.20;
+    // Игрок без мяча поглядывает в сторону игры, не разворачивая весь корпус.
+    const bearing = Math.atan2(ball.x-p.x,ball.z-p.z) - yaw;
+    const look = !playing || ball.owner === p || p.dive ? 0 :
+      Math.max(-.84,Math.min(.84,Math.atan2(Math.sin(bearing),Math.cos(bearing))));
+    parts.look = lerp(parts.look || 0, look, 1-Math.exp(-5*dt));
+    parts.head.rotation.y = parts.look - parts.upper.rotation.y * 0.75 + Math.sin(sceneTime * 1.6 + p.id) * 0.09;
+    parts.head.rotation.x = -lean * 0.16 + 0.03*Math.sin(sceneTime * 2 + p.id);
+    parts.footL.rotation.x = parts.footR.rotation.x = 0;
     parts.upper.rotation.z = intro ? 0 : Math.max(-0.2, Math.min(0.2, -d * lean * 0.28));
 
     // Бросок вратаря: тело валится вперёд по направлению прыжка и
@@ -1151,7 +1318,7 @@ window.Scene3D = (function () {
     }
     g.rotation.x = lerp(g.rotation.x, 0, 0.2);   // после броска встаём
 
-    const ph = p.runPhase;
+
     if (cheering) {
       // Руки вверх: подняты и слегка покачиваются, ноги продолжают бежать
       const sway = Math.sin(sceneTime * 6 + p.id) * 0.18;
@@ -1160,34 +1327,30 @@ window.Scene3D = (function () {
       parts.armL.rotation.z = lerp(parts.armL.rotation.z, 0.35, 0.2);
       parts.armR.rotation.z = lerp(parts.armR.rotation.z, -0.35, 0.2);
     } else {
-      parts.armL.rotation.z = lerp(parts.armL.rotation.z, 0, 0.2);
-      parts.armR.rotation.z = lerp(parts.armR.rotation.z, 0, 0.2);
+      parts.armL.rotation.z = lerp(parts.armL.rotation.z, -0.14 - ready*.36, blend);
+      parts.armR.rotation.z = lerp(parts.armR.rotation.z, 0.14 + ready*.36, blend);
     }
     if (moving) {
-      const amp = Math.sqrt(pace) * 0.86;
-      const swing = Math.sin(ph) * amp;
-      parts.legL.rotation.x = swing - pace * 0.29;
-      parts.legR.rotation.x = -swing - pace * 0.29;
-      // После отталкивания пятка поднимается, затем нога распрямляется.
-      const flex = Math.sin(ph - 0.83);
-      parts.kneeL.rotation.x = 0.08 + Math.max(0, flex) * amp * 1.52;
-      parts.kneeR.rotation.x = 0.08 + Math.max(0, -flex) * amp * 1.52;
+      const amp = Math.sqrt(pace);
+      const left = stridePose(parts.legL,parts.kneeL,parts.footL,ph,amp);
+      const right = stridePose(parts.legR,parts.kneeR,parts.footR,ph+Math.PI,amp);
       if (!cheering) {
-        parts.armL.rotation.x = Math.sin(ph + Math.PI) * amp * 0.7;
-        parts.armR.rotation.x = Math.sin(ph) * amp * 0.7;
+        const swing = Math.cos(ph+.58)*amp*.74;
+        parts.armL.rotation.x = .27*amp + swing;
+        parts.armR.rotation.x = .27*amp - swing;
       }
-      g.position.y = Math.sin(ph) ** 2 * 0.063 * pace;
+      g.position.y = Math.max(left,right,HIP-.058*pace) - HIP;
     } else {
       const s = Math.sin(sceneTime * 2 + p.id) * 0.05;
-      parts.legL.rotation.x = lerp(parts.legL.rotation.x, 0, 0.2);
-      parts.legR.rotation.x = lerp(parts.legR.rotation.x, 0, 0.2);
-      parts.kneeL.rotation.x = lerp(parts.kneeL.rotation.x, 0.05, 0.2);
-      parts.kneeR.rotation.x = lerp(parts.kneeR.rotation.x, 0.05, 0.2);
+      parts.legL.rotation.x = lerp(parts.legL.rotation.x, -ready - .053, blend);
+      parts.legR.rotation.x = lerp(parts.legR.rotation.x, -ready + .053, blend);
+      parts.kneeL.rotation.x = lerp(parts.kneeL.rotation.x, ready * 2, blend);
+      parts.kneeR.rotation.x = lerp(parts.kneeR.rotation.x, ready * 2, blend);
       if (!cheering) {
         parts.armL.rotation.x = lerp(parts.armL.rotation.x, s, 0.15);
         parts.armR.rotation.x = lerp(parts.armR.rotation.x, -s, 0.15);
       }
-      g.position.y = lerp(g.position.y, 0, 0.2);
+      g.position.y = lerp(g.position.y, -0.49*ready*ready, blend);
     }
     if (p.hands) {
       const scoop = Math.max(0, 1 - p.holdT / 0.28) * Math.max(0, 1 - p.catchHeight / 48);
@@ -1215,6 +1378,8 @@ window.Scene3D = (function () {
       parts.armL.rotation.z = 0.65 * wind;
       parts.upper.rotation.y += 0.28 * wind;
     }
+    parts.shadow.position.y = .012 - g.position.y;
+    parts.ring.position.y = .02 - g.position.y;
     parts.ring.visible = playing && active === p;
   }
 
@@ -1246,11 +1411,13 @@ window.Scene3D = (function () {
     menuDrawn = false;
     for (const p of gs.players)
       updatePlayer(playerMeshes[p.id], p, gs.active, gs.state === "playing",
-                   gs.celebrating && p.team === gs.celebrateTeam, dt, gs.guide?.charge, intro);
+                   gs.celebrating && p.team === gs.celebrateTeam, dt, gs.guide?.charge, intro, gs.alpha, gs.ball);
 
     // Мяч
     const b = gs.ball;
-    const bx = (b.x - L / 2) * S, bz = (b.z - W / 2) * S, by = b.h * S;
+    const bx = (lerp(b.prevX ?? b.x,b.x,gs.alpha) - L / 2) * S;
+    const bz = (lerp(b.prevZ ?? b.z,b.z,gs.alpha) - W / 2) * S;
+    const by = lerp(b.prevH ?? b.h,b.h,gs.alpha) * S;
     ballGroup.position.set(bx, 0, bz);
     ballMesh.position.y = by + BALL_R;
     if (b.owner?.hands) {
