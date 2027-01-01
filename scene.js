@@ -1341,8 +1341,153 @@ window.Scene3D = (function () {
     }
   }
 
+  // Двухзвенная нога. Цель задаётся относительно таза в системе игрока.
+  function plantLeg(leg,knee,foot,side,front,down,pitch,twist) {
+    const radius = Math.hypot(down,side);
+    const cosKnee = (radius*radius + front*front - THIGH*THIGH - SHIN*SHIN)/(2*THIGH*SHIN);
+    const flex = Math.acos(Math.max(-1,Math.min(1,cosKnee)));
+    const hip = -Math.atan2(front,radius) - Math.atan2(SHIN*Math.sin(flex),THIGH+SHIN*Math.cos(flex));
+    const tilt = Math.atan2(side,down);
+    leg.rotation.set(hip,0,tilt,"ZXY");
+    knee.rotation.x = flex;
+    foot.rotation.set(pitch-hip-flex,twist,-tilt,"XZY");
+  }
+
+  // Каденс задаёт симуляция. Во время опоры запоминаем точку на газоне,
+  // в переносе пятка поднимается назад и колено выходит вперёд.
+  function fieldSteps(g,p,ph,pace,ball,alpha,charge,dt) {
+    const parts = g.userData.parts;
+    const c = Math.cos(g.rotation.y), s = Math.sin(g.rotation.y);
+    const speed = Math.hypot(p.vx,p.vz);
+    const run = smooth(speed/100);
+    const cycle = ph/(2*Math.PI);
+    const length = cfg.strideLength(speed)*S;
+    const stance = 0.43-0.23*Math.sqrt(pace);
+    const range = length*stance;
+    const reach = 0.45*range;
+    const carry = ball.owner===p;
+    const ankle = 0.069;
+    const turn = Math.min(1,Math.abs(p.turnRate || 0)/11);
+    const step = cycle*2%1;
+    const bounce = Math.cos((step-stance)*2*Math.PI);
+    let height = lerp(0.866,0.816-0.027*pace-0.043*bounce,run)-turn*0.04;
+    const ballDX = (lerp(ball.prevX ?? ball.x,ball.x,alpha)-L/2)*S-g.position.x;
+    const ballDZ = (lerp(ball.prevZ ?? ball.z,ball.z,alpha)-W/2)*S-g.position.z;
+    const ballZ = (ballDX*s+ballDZ*c)/g.scale.z;
+    const ballX = (ballDX*c-ballDZ*s)/g.scale.x;
+    const ballY = lerp(ball.prevH ?? ball.h,ball.h,alpha)*S;
+    const feet = parts.feet || (parts.feet = [
+      { sign:-1,leg:parts.legL,knee:parts.kneeL,foot:parts.footL },
+      { sign:1,leg:parts.legR,knee:parts.kneeR,foot:parts.footR }
+    ]);
+    if (carry && !parts.carry) {
+      parts.trap = 0;
+      parts.trapFoot = Math.sign(ballX) || 1;
+    }
+    parts.carry = carry;
+    if (carry) parts.trap += dt;
+    for (const f of feet) {
+      const u = (cycle+(f.sign>0 ? 0.5 : 0))%1;
+      const swing = Math.max(0,(u-stance)/(1-stance));
+      const fold = Math.sin(Math.PI*swing);
+      const heel = fold*fold*(1.22-0.58*swing);
+      let front = (reach-range*Math.min(1,u/stance));
+      if (swing>0) front += range*smooth((swing-0.19)/0.70);
+      front = lerp(f.sign*0.055,front,run);
+      let side = f.sign*(0.058-0.07*run+0.065*turn);
+      let lift = run*(0.095+0.36*pace)*heel;
+      let pitch = run*(0.3+0.94*pace)*heel;
+      if (carry && u<stance) front = lerp(front,Math.min(reach,0.15+0.19*pace)-length*u,run);
+      const planted = u<stance && speed>12 && !p.strike;
+      if (planted) {
+        if (!f.planted || u<f.phase || Math.hypot(g.position.x-f.x,g.position.z-f.z)>0.84) {
+          const offset = (side+f.leg.position.x)*g.scale.x;
+          f.x = g.position.x+c*offset+s*front;
+          f.z = g.position.z-s*offset+c*front;
+          f.yaw = g.rotation.y;
+        }
+        const x = f.x-g.position.x, z = f.z-g.position.z;
+        side = (x*c-z*s)/g.scale.x-f.leg.position.x;
+        front = (x*s+z*c)/g.scale.z;
+      }
+      f.planted = planted;
+      f.phase = u;
+      let twist = planted ? Math.max(-0.55,Math.min(0.55,f.yaw-g.rotation.y)) : f.sign*0.08;
+      // Приём внутренней стороной и короткий толчок носком перед опорой.
+      if (carry) {
+        const trap = f.sign===parts.trapFoot ? smooth(parts.trap/0.045)*(1-smooth((parts.trap-0.055)/0.115)) : 0;
+        const contact = 1-smooth((1-u)/0.14);
+        const idle = (1-run)*(f.sign*ballX>=0 ? 1 : 0);
+        const touch = Math.max(contact*run,trap,idle);
+        const target = Math.min(.39,Math.max(-.24,ballZ-.331));
+        front = lerp(front,target,touch);
+        side = lerp(side,Math.max(-.24,Math.min(.24,ballX-f.leg.position.x)),touch);
+        lift = lerp(lift,.026+Math.min(.35,ballY),touch);
+        pitch = lerp(pitch,-0.06,touch);
+        twist = lerp(twist,f.sign*trap*.48,touch);
+      }
+      const wind = p.strike;
+      if (wind && f.sign===wind.side) {
+        const u = 1-wind.left/wind.duration;
+        const back = Math.sin(Math.PI*u);
+        front = lerp(front,.235,smooth(u*2))-.48*back;
+        lift = lerp(lift,.05,smooth(u*2))+.21*back;
+        pitch = 0.65*back;
+        parts.upper.rotation.y += f.sign*back*0.29;
+        parts.upper.rotation.x += 0.16*back;
+        parts.upper.rotation.z += f.sign*0.19*back;
+        const arm = f.sign>0 ? parts.armL : parts.armR;
+        arm.rotation.z = -f.sign*(.19+.78*back);
+      } else if (p.kickT>0 && f.sign===p.kickSide) {
+        const t = 0.32-p.kickT;
+        const weight = 1-smooth((t-.105)/.215);
+        const follow = Math.sin(Math.PI*Math.min(1,t/.30))*(.45+.55*p.kickPower);
+        const x = (p.kickX-L/2)*S-g.position.x, z = (p.kickZ-W/2)*S-g.position.z;
+        const offset = Math.min(.33,Math.max(.15,x*s+z*c-.31));
+        front = lerp(front,offset+.53*follow,weight);
+        side = lerp(side,(p.kickDX*c-p.kickDZ*s)*.21*follow,weight);
+        lift = lerp(lift,.044+.32*follow,weight);
+        pitch = lerp(pitch,.29*follow,weight);
+        parts.upper.rotation.y -= f.sign*follow*.42;
+        parts.upper.rotation.x += .23*follow;
+        parts.upper.rotation.z += f.sign*.18*follow;
+        const arm = f.sign>0 ? parts.armL : parts.armR;
+        arm.rotation.z = -f.sign*(.19+.81*follow);
+      } else if ((wind && wind.side!==f.sign) || (p.kickT>0.20 && f.sign!==p.kickSide)) {
+        // Опорная нога фиксируется рядом с мячом до конца маха.
+        if (!f.support || Math.hypot(g.position.x-f.support.x,g.position.z-f.support.z)>.52) {
+          const offset = f.sign*.14;
+          f.support = { x:g.position.x+c*offset+s*.18,z:g.position.z-s*offset+c*.18 };
+        }
+        const x = f.support.x-g.position.x, z = f.support.z-g.position.z;
+        const weight = wind ? smooth((wind.duration-wind.left)/.06) : smooth((p.kickT-.20)/.07);
+        side = lerp(side,(x*c-z*s)/g.scale.x-f.leg.position.x,weight);
+        front = lerp(front,(x*s+z*c)/g.scale.z,weight);
+        lift *= 1-weight;
+        pitch *= 1-weight;
+      } else if (charge!=null && f.sign>0 && speed<50) {
+        // При подготовке на месте ставим опорную ногу рядом с мячом.
+        front -= 0.16*smooth(charge*2);
+      }
+      if (!wind && !(p.kickT>.20)) f.support = null;
+      const max = (THIGH+SHIN-.004)**2 - front*front - side*side;
+      height = Math.min(height,Math.sqrt(Math.max(.34,max))+ankle+lift);
+      Object.assign(f,{side,front,lift,pitch,twist});
+    }
+    g.position.y = (height-HIP)*g.scale.y;
+    for (const f of feet)
+      plantLeg(f.leg,f.knee,f.foot,f.side,f.front,height-ankle-f.lift,f.pitch,f.twist);
+  }
+
   function updatePlayer(g, p, active, playing, cheering, dt, charge, intro, alpha, ball) {
     const parts = g.userData.parts;
+    if (p.dive && !parts.preJump) {
+      parts.preJumpY = g.position.y;
+      parts.preJump = [parts.legL,parts.legR,parts.kneeL,parts.kneeR,parts.footL,parts.footR,
+        parts.upper,parts.head,parts.armL,parts.armR,parts.armL.userData.elbow,
+        parts.armR.userData.elbow].map(bone=>({bone,from:bone.quaternion.clone()}));
+    }
+    if (!p.dive) parts.preJump = null;
     const tx = (lerp(p.prevX ?? p.x,p.x,alpha) - L / 2) * S;
     const tz = (lerp(p.prevZ ?? p.z,p.z,alpha) - W / 2) * S;
     const ph = lerp(p.prevPhase ?? p.runPhase,p.runPhase,alpha);
@@ -1360,7 +1505,16 @@ window.Scene3D = (function () {
     let d = yaw - g.rotation.y;
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
-    g.rotation.y += d * (intro || !parts.oriented ? 1 : blend);
+    if (p.isGK || intro || !parts.oriented) {
+      if (!p.dive) g.rotation.y += d * (intro || !parts.oriented ? 1 : blend);
+    } else {
+      const prev = p.prevYaw ?? yaw;
+      const arc = Math.atan2(Math.sin(yaw-prev),Math.cos(yaw-prev));
+      const target = prev + alpha*arc;
+      const angle = Math.atan2(Math.sin(target-g.rotation.y),Math.cos(target-g.rotation.y));
+      const limit = 16*dt;
+      g.rotation.y += Math.max(-limit,Math.min(limit,angle));
+    }
     parts.oriented = true;
     const lean = p.hands || p.dive ? 0 : pace;
     const idle = Math.max(0, 1 - pace*4);
@@ -1381,6 +1535,14 @@ window.Scene3D = (function () {
     parts.footL.rotation.x = parts.footR.rotation.x = 0;
     parts.upper.rotation.z = intro ? 0 : Math.max(-0.2, Math.min(0.2, -d * lean * 0.28));
 
+    if (!p.isGK) {
+      const turn = Math.max(-1,Math.min(1,(p.turnRate || 0)/11));
+      parts.upper.rotation.z = -turn*(0.10+0.19*pace);
+      parts.upper.rotation.y += 0.26*turn;
+      parts.head.rotation.y += 0.19*turn;
+      if (ball.owner===p) parts.head.rotation.x += 0.16;
+    }
+
     // Корень модели у стоп. При броске вращаем её вокруг таза, чтобы
     // длина тела не прибавлялась к рассчитанному перемещению дважды.
     const dive = p.dive;
@@ -1393,14 +1555,15 @@ window.Scene3D = (function () {
     for (const arm of [parts.armL, parts.armR]) arm.userData.elbow.rotation.x = bend;
     if (p.hands && !dive) g.rotation.y += d*(1-blend)*0.28;
     if (dive) {
-      const t = dive.t;
+      const t = lerp(p.prevDive ?? dive.t,dive.t,alpha);
+      const loadTime = dive.load || .07;
       // Разворот плеч начинается с толчка, а не мгновенно в первом кадре.
-      g.rotation.y += (yaw-g.rotation.y - Math.round((yaw-g.rotation.y)/(2*Math.PI))*2*Math.PI)*smooth(t/0.115);
-      const flight = Math.min(1,t/0.5);
+      g.rotation.y += d*smooth(t/0.125)*(1-Math.exp(-35*dt));
+      const flight = Math.max(0,Math.min(1,(t-loadTime)/(0.5-loadTime)));
       const arc = 4*flight*(1-flight);
       const tuck = p.hands ? smooth(p.holdT/0.19) : 0;
       const extend = smooth(t/0.15) * (1-smooth((t-0.32)/0.23));
-      const fall = dive.jump ? 0 : smooth(t/0.19)*(1-smooth((t-0.58)/0.47));
+      const fall = dive.jump ? 0 : smooth((t-0.45*loadTime)/0.175)*(1-smooth((t-0.58)/0.47));
       const height = dive.jump ? 0.48 : Math.max(0.08,(dive.high-39)*0.018);
       // Перекат на бок оставляет мяч перед грудью, над газоном.
       const roll = (Math.sign(dive.z) || 1) * (p.team ? -1 : 1);
@@ -1409,19 +1572,24 @@ window.Scene3D = (function () {
       const offset = HIP*g.scale.y*Math.sin(g.rotation.x);
       g.position.x -= offset*Math.sin(g.rotation.y);
       g.position.z -= offset*Math.cos(g.rotation.y);
-      const push = Math.sin(Math.PI*Math.min(1,t/0.135));
+      const push = 1-smooth((t-loadTime*0.72)/(loadTime*0.86));
       const rise = dive.jump ? 0 : Math.sin(Math.PI*smooth((t-0.57)/0.48));
-      g.position.y = height*arc + 0.27*fall - 0.085*push - 0.16*rise;
+      g.position.y = height*arc + 0.27*fall - 0.145*push - 0.16*rise;
       const arms = lerp(-0.45, -2.97, extend);
       parts.armL.rotation.x = parts.armR.rotation.x = lerp(arms,-0.52,tuck);
       parts.armL.rotation.z = 0.13; parts.armR.rotation.z = -0.13;
       for (const arm of [parts.armL,parts.armR]) arm.userData.elbow.rotation.x = lerp(-0.12,-1.35,tuck);
-      const load = 0.36*push + 0.61*rise;
+      const load = 0.59*push + 0.61*rise;
       parts.legL.rotation.x = -0.23*arc-load;
       parts.legR.rotation.x = 0.14*arc-load*0.8;
       parts.kneeL.rotation.x = 0.62*arc+load*2;
       parts.kneeR.rotation.x = 0.34*arc+load*1.6;
-      parts.upper.rotation.x += 0.29*rise;
+      parts.upper.rotation.x = 0.29*rise + 0.32*push;
+      // Сводим позу перед толчком с последним отрисованным шагом.
+      const mix = smooth(t/loadTime);
+      g.position.y = lerp(parts.preJumpY,g.position.y,mix);
+      for (const pose of parts.preJump)
+        pose.bone.quaternion.slerp(pose.from,1-mix);
       parts.ring.visible = false;
       return;
     }
@@ -1440,14 +1608,16 @@ window.Scene3D = (function () {
     }
     if (moving) {
       const amp = Math.sqrt(pace);
-      const left = stridePose(parts.legL,parts.kneeL,parts.footL,ph,amp);
-      const right = stridePose(parts.legR,parts.kneeR,parts.footR,ph+Math.PI,amp);
+      if (p.isGK) {
+        const left = stridePose(parts.legL,parts.kneeL,parts.footL,ph,amp);
+        const right = stridePose(parts.legR,parts.kneeR,parts.footR,ph+Math.PI,amp);
+        g.position.y = Math.max(left,right,HIP-.058*pace) - HIP;
+      }
       if (!cheering) {
         const swing = Math.cos(ph+.58)*amp*.74;
         parts.armL.rotation.x = .27*amp + swing;
         parts.armR.rotation.x = .27*amp - swing;
       }
-      g.position.y = Math.max(left,right,HIP-.058*pace) - HIP;
     } else {
       const s = Math.sin(sceneTime * 2 + p.id) * 0.05;
       parts.legL.rotation.x = lerp(parts.legL.rotation.x, -ready - .053, blend);
@@ -1461,7 +1631,9 @@ window.Scene3D = (function () {
       g.position.y = lerp(g.position.y, -0.49*ready*ready, blend);
     }
     if (guarding || (p.hands && p.holdT>0.28)) keeperSteps(g,p,parts,dt,ball,blend);
-    if (p.hands) {
+    if (!p.isGK) {
+      fieldSteps(g,p,ph,pace,ball,alpha,p===active ? charge : null,dt);
+    } else if (p.hands) {
       const scoop = Math.max(0, 1 - p.holdT / 0.28) * Math.max(0, 1 - p.catchHeight / 48);
       if (p.holdT<=0.28) {
         parts.legL.rotation.x = parts.legR.rotation.x = -0.88 * scoop;

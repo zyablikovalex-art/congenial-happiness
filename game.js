@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 67;
+const APP_VERSION = 68;
 
 /* =========================================================================
    Футбол 5 на 5 — 3D (Three.js), альбомная ориентация.
@@ -613,16 +613,16 @@ function showPowerBar(action, frac) {
 function hidePowerBar() { if (barEl) barEl.hidden = true; }
 
 function beginPass() {
-  if (state !== "playing") return;
+  if (state !== "playing" || active?.strike) return;
   if (active && ball.owner === active) { charge.action = "pass"; charge.t = 0; }
   else actionQueue.push({ type: "tackle" }); // мяч не у нас — сразу отбор
 }
 function beginShoot() {
-  if (state !== "playing") return;
+  if (state !== "playing" || active?.strike) return;
   if (active && ball.owner === active) { charge.action = "shoot"; charge.t = 0; }
 }
 function beginLob() {
-  if (state !== "playing") return;
+  if (state !== "playing" || active?.strike) return;
   if (active && ball.owner === active) { charge.action = "lob"; charge.t = 0; }
 }
 function releaseCharge(action) {
@@ -773,12 +773,37 @@ function sprintHeld() { return pad.sprint || keyHeld.has("shift"); }
 /* =========================================================================
    Движение и физика
    ========================================================================= */
+function strideLength(speed) {
+  return 72 + Math.min(1,speed/370)*92;
+}
 function advanceStride(p, speed, dt) {
-  // Удлиняем шаг на спринте, не раскручивая ноги как колесо.
-  p.runPhase += speed * dt * 2 * Math.PI / (72 + Math.min(1, speed / 370) * 92);
+  p.runPhase += speed * dt * 2 * Math.PI / strideLength(speed);
+}
+
+// Инерция разворота в радианах в секунду. При развороте на 180° сохраняем
+// сторону первого шага, даже если на следующем такте цель чуть сместилась.
+function turnRunner(p, wx, wz, dt) {
+  const input = hyp(wx,wz);
+  const a = Math.atan2(p.dirx,p.dirz);
+  let error = input > 0.02 ? Math.atan2(wx*p.dirz-wz*p.dirx,wx*p.dirx+wz*p.dirz) : 0;
+  let rate = p.turnRate || 0;
+  if (Math.abs(error)>2.94 && Math.abs(rate)>1) error = Math.sign(rate)*Math.abs(error);
+  const speed = clamp(hyp(p.vx,p.vz)/SPRINT,0,1);
+  const limit = 12.5 - 3.5*speed;
+  const target = clamp(error*17,-limit,limit);
+  rate += clamp(target-rate,-135*dt,135*dt);
+  const step = Math.abs(rate*dt)>Math.abs(error) && rate*error>=0 ? error : rate*dt;
+  p.turnRate = step === error ? 0 : rate;
+  p.dirx = Math.sin(a+step); p.dirz = Math.cos(a+step);
+  // Сбавляем скорость до переноса веса на другую ногу.
+  return 1-0.84*clamp((Math.abs(error)-0.58)/1.9,0,1);
 }
 
 function moveActor(p, wx, wz, speed, dt) {
+  if (!p.isGK) {
+    speed *= turnRunner(p,wx,wz,dt);
+    if (p.strike) speed *= 0.58;
+  }
   const tvx = wx * speed, tvz = wz * speed;
   // При смене направления сначала гасим инерцию. Ограничиваем ускорение
   // по длине вектора, чтобы диагональный рывок не давал преимущества.
@@ -790,11 +815,17 @@ function moveActor(p, wx, wz, speed, dt) {
   p.vx += (tvx - p.vx) * k;
   p.vz += (tvz - p.vz) * k;
   if (wx === 0 && wz === 0 && hyp(p.vx, p.vz) < 2) p.vx = p.vz = 0;
+  const x = p.x, z = p.z;
   p.x += p.vx * dt;
   p.z += p.vz * dt;
   clampInsideBoards(p, PLR_R);
-  const spd = hyp(p.vx, p.vz);
-  if (spd > 10) { p.dirx = p.vx / spd; p.dirz = p.vz / spd; advanceStride(p, spd, dt); }
+  if (dt<=0) return;
+  p.vx = (p.x-x)/dt; p.vz = (p.z-z)/dt;
+  const spd = hyp(p.vx,p.vz);
+  if (spd > 2) {
+    if (p.isGK) { p.dirx = p.vx/spd; p.dirz = p.vz/spd; }
+    advanceStride(p,spd,dt);
+  }
 }
 
 function moveTo(p, tx, tz, speed, dt) {
@@ -818,7 +849,11 @@ function kick(power, dx, dz, loft) {
   if (ball.owner) {
     if (!ball.owner.hands) {
       ball.owner.kickT = 0.32;
-      ball.owner.dirx = dx; ball.owner.dirz = dz;
+      const p = ball.owner;
+      p.kickSide = p.strike?.side || 1;
+      p.kickPower = clamp(power/SHOT_MAX,0.2,1);
+      p.kickX = ball.x; p.kickZ = ball.z;
+      p.kickDX = dx; p.kickDZ = dz;
     }
     ball.lastTeam = ball.owner.team;
     ball.lastTouch = ball.owner;
@@ -852,7 +887,7 @@ function kick(power, dx, dz, loft) {
    Точность падает с силой: пушечный удар уходит от прицела заметнее. */
 function shotAimZ(p) {
   const inner = GOAL_HALF * 0.8;                 // полный прицел — не в штангу, а рядом с ней
-  const iv = inputVectorFor(p);
+  const iv = p.strike?.aim || inputVectorFor(p);
   let aim;
   if (Math.abs(iv.z) > 0.25) {
     aim = clamp(iv.z, -1, 1);
@@ -922,7 +957,7 @@ function passDirection(p, opts) {
   // иначе (в т.ч. ИИ) — куда смотрит игрок, в крайнем случае вперёд к воротам.
   let aimx = 0, aimz = 0;
   {
-    const iv = inputVectorFor(p);   // джойстик того, кто управляет этим игроком
+    const iv = p.strike?.aim || inputVectorFor(p);   // джойстик того, кто управляет этим игроком
     if (hyp(iv.x, iv.z) > 0.2) { aimx = iv.x; aimz = iv.z; }
   }
   if (aimx === 0 && aimz === 0) {
@@ -1196,7 +1231,7 @@ function keeperReach(p, dx, dz) {
     const top = (p.reaction > 0 ? 74 : 82) - 13 * (Math.abs(dz) / radius) ** 2;
     return edge <= 1 && ball.h <= top ? edge : null;
   }
-  const flight = clamp(d.t / GK_DIVE_TIME, 0, 1);
+  const flight = clamp((d.t-d.load)/(GK_DIVE_TIME-d.load),0,1);
   const arc = 4 * flight * (1-flight);
   if (d.jump) {
     const edge = dist / (GK_REACH * 0.38);
@@ -1266,13 +1301,13 @@ function keeperContact() {
 // Один и тот же полёт продолжается и после фиксации мяча в перчатках.
 function advanceDive(p, dt) {
   const d = p.dive;
-  const start = Math.min(d.t, GK_DIVE_TIME);
+  // Толчок нарастает линейно. Интеграл скорости непрерывен и при смене фазы.
+  const start = diveTravel(d.t,d.load);
   d.t += dt;
-  const end = Math.min(d.t, GK_DIVE_TIME);
-  const travel = d.speed * (end-start) * (1-(start+end)/(2*GK_DIVE_TIME));
+  const travel = d.speed*(diveTravel(d.t,d.load)-start);
   p.x += d.x*travel; p.z += d.z*travel;
-  p.vx = d.x*d.speed*(1-end/GK_DIVE_TIME);
-  p.vz = d.z*d.speed*(1-end/GK_DIVE_TIME);
+  const speed = d.speed*clamp(Math.min(d.t/d.load,(GK_DIVE_TIME-d.t)/(GK_DIVE_TIME-d.load)),0,1);
+  p.vx = d.x*speed; p.vz = d.z*speed;
   clampInsideBoards(p,PLR_R);
   if (d.t >= GK_DIVE_TIME + (d.jump ? 0.12 : GK_GETUP_TIME)) {
     p.dive = null;
@@ -1371,24 +1406,27 @@ function glueBall(dt = SIM_DT) {
     clampInsideBoards(ball, BALL_R);
     return;
   }
-  // Короткое касание на шаге, длинный вынос на спринте.
-  const speed = hyp(o.vx, o.vz);
-  const stride = clamp(speed / SPRINT, 0, 1);
-  const touch = Math.sin(o.runPhase);
-  const lead = DRIBBLE_AHEAD * (0.41 + stride * (0.48 + 0.32 * touch * touch));
-  const side = 6 * touch * stride;
-  const bx = o.x + o.dirx * lead - o.dirz * side;
-  const bz = o.z + o.dirz * lead + o.dirx * side;
-  // Критически затухающая пружина относительно бегущего игрока.
-  // На приёме мяч сохраняет часть входящей скорости.
-  const omega = 34, decay = Math.exp(-omega * dt);
-  const dx = ball.x - bx, dz = ball.z - bz;
-  const ux = clamp(ball.vx - o.vx, -550, 550) + omega * dx;
-  const uz = clamp(ball.vz - o.vz, -550, 550) + omega * dz;
-  ball.x = bx + (dx + ux * dt) * decay + o.vx * dt;
-  ball.z = bz + (dz + uz * dt) * decay + o.vz * dt;
-  ball.vx = o.vx + (ux - omega * (dx + ux * dt)) * decay;
-  ball.vz = o.vz + (uz - omega * (dz + uz * dt)) * decay;
+  // При постановке каждой ноги мяч у носка, затем он катится вперёд.
+  // Вектор вправо для модели, смотрящей вдоль положительной Z, — (dirz,-dirx).
+  const stride = clamp(hyp(o.vx,o.vz)/SPRINT,0,1);
+  const touch = Math.cos(o.runPhase);
+  const roll = 1-touch*touch;
+  const ready = o.strike ? clamp(1-o.strike.left/o.strike.duration,0,1) : 0;
+  const ahead = 23 + stride*10 + DRIBBLE_AHEAD*stride*0.42*roll;
+  const lead = ahead + (28-ahead)*ready;
+  const side = 5.3*(o.strike ? o.strike.side : -touch);
+  const bx = o.x + o.dirx*lead + o.dirz*side;
+  const bz = o.z + o.dirz*lead - o.dirx*side;
+  // Гасим входящий импульс при приёме, затем ведём мяч синхронно с шагом.
+  const prevX = ball.x, prevZ = ball.z;
+  const control = o.controlT || 0;
+  const follow = 1-Math.exp(-(21+clamp(control/0.14,0,1)*90)*dt);
+  const free = Math.max(0,1-control/0.11);
+  ball.x += (bx-ball.x)*follow + clamp(ball.vx,-400,400)*dt*free*(1-follow);
+  ball.z += (bz-ball.z)*follow + clamp(ball.vz,-400,400)*dt*free*(1-follow);
+  if (dt>0) {
+    ball.vx = (ball.x-prevX)/dt; ball.vz = (ball.z-prevZ)/dt;
+  }
   clampInsideBoards(ball, BALL_R, ballInMouth());
   ball.h = Math.max(0, ball.h - 215 * dt);
   ball.vh = 0; ball.spin = 0; ball.receiver = null;
@@ -1435,7 +1473,7 @@ function aiWithBall(p, dt) {
   // Разыгрываем стенку под давлением, с фланга ищем прострел в центр.
   const shooting = range < 480 + 275 * p.shotChoice && wide < Math.max(245, range * 0.84);
   if (shooting && p.controlT > 0.14 && (range < 410 || underPressure || p.controlT > 0.52)) {
-    doShoot(p, 0.46 + 0.31 * nrand(F + p.id));
+    prepareStrike(p,"shoot",0.46 + 0.31 * nrand(F + p.id));
     return;
   }
   if (p.controlT > 0.22 && (underPressure || range < 285 || p.controlT > 0.95)) {
@@ -1449,7 +1487,7 @@ function aiWithBall(p, dt) {
       const score = gain + cutback - 0.1 * d - laneRisk(p, mate) * 320;
       if (score > best) { choice = mate; best = score; }
     }
-    if (choice) { doPass(p, clamp(dist(p, choice) / 1120, 0.45, 0.95), choice); return; }
+    if (choice) { prepareStrike(p,"pass",clamp(dist(p, choice) / 1120, 0.45, 0.95), choice); return; }
   }
   // Набираем скорость в свободном коридоре и огибаем ближайшего защитника.
   let evade = 0;
@@ -1508,6 +1546,12 @@ function keeperMove(p, tx, tz, speed, dt) {
   }
 }
 
+function diveTravel(t,load) {
+  if (t<load) return t*t/(2*load);
+  const air = Math.min(t,GK_DIVE_TIME)-load;
+  return load/2 + air*(1-air/(2*(GK_DIVE_TIME-load)));
+}
+
 function launchSave(p, dz, height, time, jump) {
   const dir = p.team ? -1 : 1;
   const len = hyp(12,dz);
@@ -1515,11 +1559,12 @@ function launchSave(p, dz, height, time, jump) {
   const t = clamp(time,0.075,0.36);
   // Достаточно достать перчаткой. Учитываем инерцию шага в другую сторону.
   const push = GK_DIVE_SPEED*0.76 + Math.min(0,p.vx*x+p.vz*z)*0.56;
+  const load = jump ? 0.089 : clamp(time*0.32,0.043,0.083);
   const speed = jump ? 0 : Math.min(Math.max(0,push),
-    Math.max(12,len-GK_REACH*0.39)/(t*(1-t/(2*GK_DIVE_TIME))));
-  p.dive = { t:0, x, z, speed, jump, high:clamp(height+22,40,113) };
+    Math.max(12,len-GK_REACH*0.39)/diveTravel(t,load));
+  p.dive = { t:0, x, z, speed, jump, load, high:clamp(height+22,40,113) };
   p.dirx = jump ? dir : x; p.dirz = jump ? 0 : z;
-  p.vx = x*speed; p.vz = z*speed;
+  p.vx = p.vz = 0;
 }
 
 // Ищем самую раннюю точку, где можно встретить передачу или подачу.
@@ -1607,9 +1652,9 @@ function gkControl(p, dt) {
       // Короткий бросок в ноги, когда мяч свободен перед нападающим.
       const x = (ball.x-p.x)/gap, z = (ball.z-p.z)/gap;
       const push = Math.min(GK_DIVE_SPEED*0.48,(gap-20)*5);
-      p.dive = {t:0,x,z,speed:push,jump:false,high:35};
+      p.dive = {t:0,x,z,speed:push,jump:false,load:0.055,high:35};
       p.dirx = x; p.dirz = z;
-      p.vx = x*push; p.vz = z*push;
+      p.vx = p.vz = 0;
       return;
     }
     const burst = clamp((GK_RUSH_R*1.55-distance)/(GK_RUSH_R*0.67),0,1);
@@ -1754,7 +1799,7 @@ function kickoffReset(kickTeam) {
     const target = openingPosition(p, kickTeam);
     p.x = target.x; p.z = target.z; p.vx = 0; p.vz = 0;
     p.dirx = p.team === 0 ? 1 : -1; p.dirz = 0;
-    p.committed = false; p.blockT = 0; p.dive = null; p.holdT = 0; p.hands = false; p.reaction = 0; p.saveDelay = 0; p.kickT = p.parryT = p.throwT = 0;
+    p.turnRate = 0; p.strike = null; p.committed = false; p.blockT = 0; p.dive = null; p.holdT = 0; p.hands = false; p.reaction = 0; p.saveDelay = 0; p.kickT = p.parryT = p.throwT = 0;
   }
   ball.x = PITCH_L / 2; ball.z = PITCH_W / 2; ball.h = 0;
   ball.vx = 0; ball.vz = 0; ball.vh = 0; ball.owner = null; ball.cooldown = 0.25; ball.returnDelay = 0;
@@ -1897,12 +1942,40 @@ function frame(ts) {
   requestAnimationFrame(frame);
 }
 
-// Применить действие (пас/удар/навес/отбор/смена) к активному игроку команды.
+// Между отпусканием кнопки и контактом — короткий мах. Направление запоминаем
+// сразу, а если соперник выбил мяч, удар отменяется.
+function prepareStrike(p,type,power,target) {
+  if (!p || p.strike || ball.owner!==p) return;
+  const input = inputVectorFor(p);
+  const aim = (hyp(input.x,input.z)>0.2 || type==="shoot") ? {...input} : {x:p.dirx,z:p.dirz};
+  const dx = type==="shoot" ? (p.team ? 0 : PITCH_L)-p.x : target ? target.x-p.x : aim.x;
+  const dz = type==="shoot" ? PITCH_W/2-p.z : target ? target.z-p.z : aim.z;
+  const len = hyp(dx,dz) || 1;
+  const angle = Math.abs(Math.atan2(dx*p.dirz-dz*p.dirx,dx*p.dirx+dz*p.dirz));
+  const duration = (type==="shoot" ? 0.10 : 0.083) + Math.max(0,angle-0.8)*0.073;
+  const side = Math.sign((ball.x-p.x)*p.dirz-(ball.z-p.z)*p.dirx) || 1;
+  p.strike = { type, power, target, side, aim, dx:dx/len, dz:dz/len, duration, left:duration };
+}
+
+function finishStrike(p,dt) {
+  const action = p.strike;
+  if (!action) return;
+  if (ball.owner!==p) { p.strike = null; return; }
+  action.left -= dt;
+  if (action.left>1e-6) return;
+  if (action.type==="pass") doPass(p,action.power,action.target);
+  else if (action.type==="lob") doLob(p,action.power);
+  else doShoot(p,action.power);
+  p.strike = null;
+}
+
+
 function applyAction(a, team) {
   const p = activeOf[team];
   if (a === "switch" || a.type === "switch") { cycleActiveFor(team); return; }
   if (p?.dive || (p?.hands && p.holdT < 0.28)) return;
   if (a.type === "tackle") doTackle(p);
+  else if (p && !p.isGK && ["pass","lob","shoot"].includes(a.type)) prepareStrike(p,a.type,a.power);
   else if (a.type === "pass") doPass(p, a.power);
   else if (a.type === "lob") doLob(p, a.power);
   else if (a.type === "shoot") doShoot(p, a.power);
@@ -1950,7 +2023,9 @@ function step(dt) {
     if (p.parryT > 0) p.parryT -= dt;
     if (p.throwT > 0) p.throwT -= dt;
     if (p.blockT > 0) p.blockT = Math.max(0,p.blockT-dt);
-    if (p.hands && ball.owner === p) holdSave(p, dt);
+    finishStrike(p,dt);
+    if (p.strike) moveActor(p,p.strike.dx,p.strike.dz,hyp(p.vx,p.vz),dt);
+    else if (p.hands && ball.owner === p) holdSave(p, dt);
     else if (p === activeOf[0] && isHumanTeam(0)) userMove(p, dt);
     else if (p === activeOf[1] && isHumanTeam(1)) userMove(p, dt);
     else if (ball.owner === p) aiWithBall(p, dt);
@@ -1982,6 +2057,8 @@ function rememberPose() {
   prevCamX = camX; prevCamZ = camZ;
   for (const p of players) {
     p.prevX = p.x; p.prevZ = p.z; p.prevPhase = p.runPhase;
+    p.prevYaw = Math.atan2(p.dirx,p.dirz);
+    p.prevDive = p.dive?.t || 0;
   }
   ball.prevX = ball.x; ball.prevZ = ball.z; ball.prevH = ball.h;
 }
@@ -2046,7 +2123,11 @@ function maybeSendSnapshot(dt) {
   for (const p of players) { a.push(r1(p.x), r1(p.z)); }
   a.push(netHitSeq, netHits, players.filter(p => p.isGK).map(p =>
     [p.id, p.dive, p.hands, p.dirx, p.dirz, p.parryT, p.holdT, p.catchHeight, p.throwT, p.blockT]),
-    players.map(p => p.kickT || 0), stats);
+    players.map(p => p.kickT || 0), stats, players.map(p => p.isGK ? null : [
+      r1(p.runPhase), Math.round(Math.atan2(p.dirx,p.dirz)*1000)/1000,
+      p.strike ? [p.strike.side,p.strike.left,p.strike.duration] : null,
+      p.kickT>0 ? [p.kickSide,p.kickPower,p.kickX,p.kickZ,p.kickDX,p.kickDZ] : null
+    ]));
   Net.send({ t: "s", a });
 }
 
@@ -2060,7 +2141,9 @@ function applySnapshot(a) {
     ball.evx = (a[4] - ball.tx) / bdt; ball.evz = (a[5] - ball.tz) / bdt;
   } else { ball.evx = 0; ball.evz = 0; }
   ball.tx = a[4]; ball.tz = a[5]; ball.h = a[6];
+  const previousOwner = ball.owner;
   ball.owner = a[7] >= 0 ? players[a[7]] : null;
+  if (ball.owner && ball.owner !== previousOwner) ball.owner.controlT = 0;
   activeOf[0] = a[8] >= 0 ? players[a[8]] : null;
   activeOf[1] = a[9] >= 0 ? players[a[9]] : null;
   active = activeOf[myTeam];
@@ -2109,6 +2192,17 @@ function applySnapshot(a) {
       if (remaining > 0 && !(p.kickT > 0) && !kickoff)
         MatchAudio.hit(Math.max(320, hyp(ball.evx, ball.evz)));
       p.kickT = remaining;
+      const pose = a[k+2]?.[p.id];
+      if (pose) {
+        const [phase,yaw,wind,hit] = pose;
+        if (p!==active || kickoff || wind) {
+          p.dirx = Math.sin(yaw); p.dirz = Math.cos(yaw);
+          p.netPhase = phase;
+          if (kickoff) p.runPhase = phase;
+        }
+        p.strike = wind && {side:wind[0],left:wind[1],duration:wind[2]};
+        if (hit) [p.kickSide,p.kickPower,p.kickX,p.kickZ,p.kickDX,p.kickDZ] = hit;
+      }
     }
     const totals = a[k + 1];
     if (totals) for (let i = 0; i < 2; i++) {
@@ -2149,13 +2243,18 @@ function smoothToTargets(dt) {
     p.vz = dt > 0 ? (p.z - oz) / dt : 0;
     const sp = hyp(p.vx, p.vz);
     if (sp > 10 && !p.hands && !p.dive) {
-      if (!p.isGK) { p.dirx = p.vx / sp; p.dirz = p.vz / sp; }
+      if (!p.isGK && p.netPhase==null) turnRunner(p,p.vx/sp,p.vz/sp,dt);
       advanceStride(p,sp,dt);
+      if (p.netPhase!=null) {
+        const delta = p.netPhase-p.runPhase;
+        p.runPhase += Math.atan2(Math.sin(delta),Math.cos(delta))*(1-Math.exp(-7*dt));
+      }
     }
   }
 
   // Мяч у своего игрока — ведём локально, чтобы дриблинг не отставал.
   if (own && ball.owner === own && !own.hands) {
+    own.controlT = (own.controlT || 0)+dt;
     glueBall(dt);
   } else if (ball.tx != null) {
     ball.evx = (ball.evx || 0) * decay; ball.evz = (ball.evz || 0) * decay;
@@ -2189,7 +2288,8 @@ function guestFrame(dt) {
   const own = activeOf[myTeam];
   if (own && !own.hands && !own.dive && state === "playing") {
     const v = inputVector();
-    moveActor(own, v.x, v.z, sprintHeld() ? SPRINT : SPEED, dt);
+    if (own.strike) moveActor(own,own.dirx,own.dirz,hyp(own.vx,own.vz),dt);
+    else moveActor(own,v.x,v.z,sprintHeld() ? SPRINT : SPEED,dt);
   }
   // Заряд усилия ведём локально — шкала должна отзываться сразу.
   if (charge.action) {
@@ -2722,7 +2822,7 @@ if (!window.matchMedia("(display-mode: standalone)").matches) {
   el.installHint.hidden = false;
 }
 
-Scene3D.init(canvas, { PITCH_L, PITCH_W, GOAL_HALF, MOUTH_LO, MOUTH_HI,
+Scene3D.init(canvas, { strideLength, PITCH_L, PITCH_W, GOAL_HALF, MOUTH_LO, MOUTH_HI,
                        CORNER_R, BOARD_H, GOAL_H: GOAL_DEPTH_H });
 try { chooseLighting(Number(localStorage.getItem("lighting") ?? 1)); } catch (_) {}
 loadCamSettings();
