@@ -19,7 +19,6 @@ window.Scene3D = (function () {
   // Смотрим почти на сам мяч, а не поверх голов — иначе он висит в нижней
   // трети кадра.
   const CAM_LOOK_Y = 0.3;      // высота точки, на которую смотрит камера в игре
-  const CAM_LOOK_INTRO = 6.2;  // на заставке смотрим выше — видно калитку и сетку
   const CAM_AHEAD = 1.0;       // фокус чуть впереди мяча
   const CAM_MAX_DIST = 70;  // ограничение на очень пологих углах
   const BALL_R = 0.14;      // радиус мяча в единицах сцены (чисто визуальный)
@@ -36,18 +35,9 @@ window.Scene3D = (function () {
   let groundHalfX, groundHalfZ; // половина размера газона в единицах сцены
   let ballMesh, ballGroup;
   let cameraZoom = 1;
-  let camLookY = CAM_LOOK_INTRO;   // сглаженная высота точки взгляда
   let lastNetHit = 0;
   const playerMeshes = []; // индекс = id игрока
   let sceneTime = 0;
-
-  // Фейерверки
-  let fwPoints, fwPos, fwCol, fwParts = [], fwTimer = 0, fwSeed = 1;
-  const FW_MAX = 900;
-  const FW_COLORS = [
-    [1.0, 0.88, 0.30], [1.0, 0.42, 0.42], [0.35, 0.78, 0.98],
-    [0.49, 0.99, 0.6], [1.0, 1.0, 1.0], [1.0, 0.56, 0.42],
-  ];
 
   const COL = {
     skin: 0xe8b48c, boot: 0x15171c,
@@ -284,6 +274,7 @@ window.Scene3D = (function () {
     return tex;
   }
 
+  let updateFans;
   function makeYard() {
     const yard = new T.Group();
     const facade = new T.MeshStandardMaterial({ map: facadeTexture(), roughness: 0.82 });
@@ -335,6 +326,7 @@ window.Scene3D = (function () {
     box(0, 0, z + 3, 108, 0.08, 4, 0x627d38);
     for (const dz of [1, 5]) box(0, 0.06, z + dz, 108, 0.15, 0.2, 0xbdb6a6);
     for (let x = -36; x <= 36; x += 12) {
+      if (x === 0) continue;
       for (const dx of [-0.85, 0.85])
         box(x + dx, 0.44, z + 0.6, 0.09, 0.88, 0.36, 0x283336);
       for (let i = 0; i < 3; i++)
@@ -344,6 +336,7 @@ window.Scene3D = (function () {
       box(x + 3, 5.54, z - 1, 0.42, 0.15, 0.85, 0xdddcd1);
     }
     for (let i = -9; i <= 9; i++) {
+      if (i === 0) continue;
       const x = halfL * i / 10, h = fenceTopY(L / 2 + x / S);
       box(x, h / 2, halfW + 0.05, 0.09, h, 0.09, 0x263e48);
     }
@@ -378,6 +371,53 @@ window.Scene3D = (function () {
       return mesh;
     }
     batch(new T.BoxGeometry(), mat(0xffffff, 0.62), blocks);
+    // Соседи у ограды. Один инстансный меш на всю группу, при голе
+    // двигаются только руки зрителей.
+    const fans = [], arms = [];
+    const pose = new T.Object3D();
+    function part(x, y, z, width, height, depth, color, angle = 0) {
+      pose.position.set(x, y, z);
+      pose.rotation.z = angle;
+      pose.scale.set(width, height, depth);
+      pose.updateMatrix();
+      fans.push([pose.matrix.clone(), new T.Color(color).convertSRGBToLinear()]);
+    }
+    const coats = [0x953f34, 0x25354b, 0xe7d9bb, 0x47604d, 0x46668c, 0xb57b37];
+    for (const [i, x] of [-24,-23.25,-18.3,-17.5,-16.8,-9,-8.2,-4.8,-4,4.2,5,9.3,10,16,16.9,17.7,23,24].entries()) {
+      const z = halfW + 0.62 + nr(i + 33) * 0.66;
+      const h = 0.84 + nr(i + 11) * 0.22;
+      const coat = coats[i % coats.length], skin = i % 4 ? 0xdca37a : 0x9e6949;
+      part(x, 1.17*h, z, 0.255, 0.46*h, 0.17, coat);
+      part(x, 1.68*h, z, 0.123, 0.165, 0.134, skin);
+      part(x, 1.76*h, z+0.026, 0.136, 0.116, 0.142, i%3 ? 0x31231f : 0x886341);
+      for (const sign of [-1,1]) {
+        part(x + sign*0.107, 0.47*h, z, 0.093, 0.52*h, 0.106, 0x263244);
+        arms.push({ index: fans.length, sign, x: x + sign*0.21, y: 1.42*h, z, i });
+        part(0,0,0,0.076,0.34,0.077,coat);
+        part(0,0,0,0.066,0.083,0.065,skin);
+      }
+    }
+    const spectators = batch(new T.SphereGeometry(1, 8, 6), mat(0xffffff, 0.9), fans);
+    let reaction = -1;
+    updateFans = (dt, goal) => {
+      if (!goal && reaction === 0) return;
+      reaction = goal ? Math.max(0, reaction) + dt : 0;
+      for (const {index, sign, x, y, z, i} of arms) {
+        const t = reaction - nr(i) * 0.43;
+        const angle = sign * (0.13 + smooth(t / 0.45) * (1 - smooth((t - 1.9) / 0.72))
+          * (2.49 + 0.26 * Math.sin(t * 11 + i)));
+        for (let k = 0; k < 2; k++) {
+          const r = k ? 0.64 : 0.3;
+          pose.position.set(x + Math.sin(angle)*r, y - Math.cos(angle)*r, z - 0.06);
+          pose.rotation.z = angle;
+          pose.scale.setFromMatrixScale(fans[index+k][0]);
+          pose.updateMatrix();
+          spectators.setMatrixAt(index+k, pose.matrix);
+        }
+      }
+      spectators.instanceMatrix.needsUpdate = true;
+    };
+    updateFans(0, false);
     const leaves = document.createElement("canvas");
     leaves.width = leaves.height = 128;
     const ctx = leaves.getContext("2d");
@@ -419,6 +459,17 @@ window.Scene3D = (function () {
      в десятки вызовов отрисовки. Высоты — функции от мировой x, чтобы сетка
      за воротами была выше, чем по бокам. */
   function wallStrip(pts, yBottom, yTop, opts) {
+    // Дальняя прямая идёт от +x к -x. Вставляем границы проёма
+    // в контур, не меняя разметку и столкновения после закрытия створок.
+    const left = L / 2 - GATE_HALF / S, right = L / 2 + GATE_HALF / S;
+    const split = [];
+    pts.forEach((a, i) => {
+      split.push(a);
+      const b = pts[(i+1) % pts.length];
+      if (a[1] === W && b[1] === W)
+        for (const x of [right,left]) if (a[0] > x && b[0] < x) split.push([x,W]);
+    });
+    pts = split;
     const skip = opts && opts.skipMouth;
     const tile = (opts && opts.tile) || 100;   // мировых единиц на клетку текстуры
     const pos = [], uv = [];
@@ -428,6 +479,7 @@ window.Scene3D = (function () {
       const seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
       const u0 = run / tile, u1 = (run + seg) / tile;
       run += seg;
+      if (a[1] === W && b[1] === W && a[0] <= right && b[0] >= left) continue;
       if (skip && inMouth((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue;
       const ax = (a[0] - L / 2) * S, az = (a[1] - W / 2) * S;
       const bx = (b[0] - L / 2) * S, bz = (b[1] - W / 2) * S;
@@ -501,17 +553,10 @@ window.Scene3D = (function () {
     const dir = gs.guide;
     aimDots.visible = !!dir;
     if (!dir) return;
-    const length = Math.min(dir.dist || 450, dir.speed * 0.45, 490);
     const m = new T.Matrix4();
     aimDots.count = 0;
-    for (let i = 1; i <= 14; i++) {
-      const t = length * i / (14 * dir.speed);
-      const turn = (dir.spin || 0) * t / 2;
-      const d = dir.speed * t * (1 - dir.drag * t / 2);
-      const x = gs.ball.x + d * (dir.x - dir.z * turn);
-      const z = gs.ball.z + d * (dir.z + dir.x * turn);
+    for (const {x, z, h} of dir.points) {
       if (x < 0 || x > L || z < 0 || z > W) break;
-      const h = Math.max(0, gs.ball.h + t * (dir.loft - dir.gravity * t / 2));
       m.makeTranslation((x - L/2)*S, h*S + 0.1, (z - W/2)*S);
       aimDots.setMatrixAt(aimDots.count++, m);
     }
@@ -726,6 +771,7 @@ window.Scene3D = (function () {
     parts.legL = left.hip; parts.kneeL = left.knee;
     parts.legR = right.hip; parts.kneeR = right.knee;
     oval(g, kit.shorts, 0, HIP + 0.03, 0, 0.2, 0.113, 0.139);
+    const upperStart = g.children.length;
     const torso = jersey(kit, [1, 4, 6, 9, 10][id % 5]);
     torso.position.y = HIP + TORSO / 2 + 0.07; g.add(torso);
     oval(g, kit.shirt, 0, shoulderY, 0, 0.255, 0.095, 0.129);
@@ -759,6 +805,13 @@ window.Scene3D = (function () {
     const hair = oval(g, hairColor, 0, y + 0.068, -0.001, 0.12, 0.094 + id % 3 * 0.016, 0.137);
     hair.rotation.x = -0.35;
     hair.rotation.z = id % 2 ? 0.15 : -0.08;
+    parts.upper = new T.Group();
+    parts.upper.position.y = HIP;
+    for (const child of g.children.slice(upperStart)) {
+      child.position.y -= HIP;
+      parts.upper.add(child);
+    }
+    g.add(parts.upper);
     g.userData.parts = parts;
     return g;
   }
@@ -892,76 +945,65 @@ window.Scene3D = (function () {
     }
   }
 
-  // ---- Калитка в дальнем борту (через неё команды выходят на заставке) ----
-  function makeTunnel() {
-    const grp = new T.Group();
-    const w = 1.5, h = BOARD_H * S * 1.2, z = (W / 2) * S;
-    const frame = new T.Mesh(new T.BoxGeometry(w, h, 0.1), mat(0xd8dee6, 0.6));
-    frame.position.set(0, h / 2, z + 0.05);
-    grp.add(frame);
-    const mouth = new T.Mesh(new T.PlaneGeometry(w * 0.8, h * 0.78),
-      new T.MeshBasicMaterial({ color: 0x1b2028 }));
-    mouth.position.set(0, h * 0.42, z + 0.11);
-    grp.add(mouth);
-    return grp;
+  // Проём общей шириной 2,7 м, две створки открываются внутрь поля.
+  const gateLeaves = [];
+  const GATE_HALF = 1.35;
+  function makeGate() {
+    const group = new T.Group();
+    group.position.z = halfW;
+    const frame = mat(0x415b63, 0.41);
+    const panel = mat(0x224755, 0.65);
+    const wires = new T.MeshBasicMaterial({ map: fenceTexture(), transparent: true,
+      opacity: 0.48, side: T.DoubleSide, depthWrite: false });
+    wires.map.repeat.set(GATE_HALF, 1.8);
+    const bar = (parent, x, y, w, h, material) => {
+      const obj = new T.Mesh(new T.BoxGeometry(w, h, 0.075), material);
+      obj.position.set(x, y, 0);
+      parent.add(obj);
+    };
+    for (const sign of [-1, 1]) {
+      bar(group, sign * GATE_HALF, 1.42, 0.105, 2.84, frame);
+      const leaf = new T.Group();
+      leaf.position.x = sign * GATE_HALF;
+      group.add(leaf);
+      gateLeaves.push({ leaf, sign });
+      const center = -sign * GATE_HALF / 2;
+      bar(leaf, center, 0.55, GATE_HALF - 0.04, 1.07, panel);
+      bar(leaf, center, 1.09, GATE_HALF, 0.08, frame);
+      bar(leaf, center, 2.78, GATE_HALF, 0.08, frame);
+      bar(leaf, center * 1.94, 1.4, 0.07, 2.8, frame);
+      const mesh = new T.Mesh(new T.PlaneGeometry(GATE_HALF - 0.1, 1.64), wires);
+      mesh.position.set(center, 1.94, 0);
+      leaf.add(mesh);
+    }
+    return group;
   }
 
-  // ---- Фейерверки ----
-  function initFireworks() {
-    const geo = new T.BufferGeometry();
-    fwPos = new Float32Array(FW_MAX * 3);
-    fwCol = new Float32Array(FW_MAX * 3);
-    geo.setAttribute("position", new T.BufferAttribute(fwPos, 3));
-    geo.setAttribute("color", new T.BufferAttribute(fwCol, 3));
-    geo.setDrawRange(0, 0);
-    const m = new T.PointsMaterial({
-      size: 0.28, vertexColors: true, transparent: true, opacity: 1,
-      depthWrite: false, blending: T.AdditiveBlending, sizeAttenuation: true,
-    });
-    fwPoints = new T.Points(geo, m);
-    fwPoints.frustumCulled = false;
-    scene.add(fwPoints);
+  function smooth(t) {
+    t = Math.max(0, Math.min(1, t));
+    return t * t * (3 - 2 * t);
   }
-  function spawnBurst() {
-    const cx = -22 + nr(fwSeed * 2.3 + 1) * 44;
-    const cy = 8 + nr(fwSeed * 3.7 + 2) * 7;
-    const cz = -10 + nr(fwSeed * 4.9 + 3) * 26;
-    const col = FW_COLORS[Math.floor(nr(fwSeed * 5.1) * FW_COLORS.length) % FW_COLORS.length];
-    const n = 24 + Math.floor(nr(fwSeed * 1.9) * 14);
-    for (let i = 0; i < n && fwParts.length < FW_MAX; i++) {
-      const a = nr(fwSeed * 7.7 + i) * Math.PI * 2;
-      const b = nr(fwSeed * 9.3 + i) * Math.PI - Math.PI / 2;
-      const sp = 1.4 + nr(fwSeed * 6.1 + i) * 2.2;
-      fwParts.push({
-        x: cx, y: cy, z: cz,
-        vx: Math.cos(a) * Math.cos(b) * sp,
-        vy: Math.sin(b) * sp + 0.6,
-        vz: Math.sin(a) * Math.cos(b) * sp,
-        life: 0.8 + nr(fwSeed * 2.2 + i) * 0.7, max: 1.5,
-        r: col[0], g: col[1], b: col[2],
-      });
+
+  // Двор с высоты, встречный проезд у калитки, развод команд и подъём
+  // от мяча точно к выбранным пользователем высоте и углу камеры.
+  function introCamera(t, camY, horiz) {
+    if (t < 1.65) {
+      const k = t / 1.65;
+      camera.position.set(13 - 5*k, 11 - 3*k, -7 + 4*k);
+      camera.lookAt(0, 3.8, 12);
+    } else if (t < 4.65) {
+      const k = (t - 1.65) / 3;
+      camera.position.set(-1.35 + k*2.7, 1.08 + k*1.22, halfW - 4.6 - k*8.6);
+      camera.lookAt(0, 0.94, halfW - k*4.8);
+    } else if (t < 8.15) {
+      const k = (t - 4.65) / 3.5;
+      camera.position.set(11 - 10*k, 6 + k*7, -6 - 10*k);
+      camera.lookAt(0, 0.64, 10 - 9*k);
+    } else {
+      const k = smooth((t - 8.45) / 2.15);
+      camera.position.set(1.45 * (1-k), lerp(0.54, camY, k), lerp(-2.95, CAM_AHEAD-horiz, k));
+      camera.lookAt(0, lerp(0.63, CAM_LOOK_Y, k), CAM_AHEAD * k);
     }
-    fwSeed++;
-  }
-  function updateFireworks(dt, active) {
-    fwTimer -= dt;
-    if (active && fwTimer <= 0) { spawnBurst(); fwTimer = 0.28 + nr(fwSeed * 1.3) * 0.3; }
-    let n = 0;
-    for (let i = fwParts.length - 1; i >= 0; i--) {
-      const p = fwParts[i];
-      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vy -= 2.6 * dt; p.life -= dt;
-      if (p.life <= 0) { fwParts.splice(i, 1); continue; }
-    }
-    for (let i = 0; i < fwParts.length; i++) {
-      const p = fwParts[i], k = Math.max(0, p.life / p.max);
-      fwPos[n * 3] = p.x; fwPos[n * 3 + 1] = p.y; fwPos[n * 3 + 2] = p.z;
-      fwCol[n * 3] = p.r * k; fwCol[n * 3 + 1] = p.g * k; fwCol[n * 3 + 2] = p.b * k;
-      n++;
-    }
-    fwPoints.geometry.setDrawRange(0, n);
-    fwPoints.geometry.attributes.position.needsUpdate = true;
-    fwPoints.geometry.attributes.color.needsUpdate = true;
-    fwPoints.visible = n > 0;
   }
 
   // ---- Инициализация ----
@@ -1016,7 +1058,7 @@ window.Scene3D = (function () {
     setLighting(1);
     scene.add(makeBoards());
     scene.add(makeFence());
-    scene.add(makeTunnel());
+    scene.add(makeGate());
     scene.add(makeGoal(0, 1));
     scene.add(makeGoal(L, -1));
 
@@ -1036,7 +1078,6 @@ window.Scene3D = (function () {
         obj.castShadow = obj.receiveShadow = true;
       }
     });
-    initFireworks();
     resize();
   }
 
@@ -1063,13 +1104,16 @@ window.Scene3D = (function () {
 
   // ---- Обновление игрока ----
   function lerp(a, b, t) { return a + (b - a) * t; }
-  function updatePlayer(g, p, active, playing, cheering) {
+  function updatePlayer(g, p, active, playing, cheering, dt, charge, intro) {
     const parts = g.userData.parts;
     const tx = (p.x - L / 2) * S, tz = (p.z - W / 2) * S;
     g.position.x = tx; g.position.z = tz;
 
     const spd = Math.hypot(p.vx, p.vz);
-    const moving = spd > 12;
+    const blend = 1 - Math.exp(-18 * dt);
+    parts.pace = lerp(parts.pace || 0, Math.min(1, spd / 375), blend);
+    const pace = parts.pace;
+    const moving = pace > 0.02;
     // Ориентация по направлению
     const dl = Math.hypot(p.dirx, p.dirz) || 1;
     const yaw = Math.atan2(p.dirx / dl, p.dirz / dl);
@@ -1077,13 +1121,18 @@ window.Scene3D = (function () {
     let d = yaw - g.rotation.y;
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
-    g.rotation.y += d * 0.25;
+    g.rotation.y += d * (intro || !parts.oriented ? 1 : blend);
+    parts.oriented = true;
+    const lean = p.hands || p.dive ? 0 : pace;
+    parts.upper.rotation.x = lean * 0.20;
+    parts.upper.rotation.y = Math.sin(p.runPhase) * lean * 0.20;
+    parts.upper.rotation.z = intro ? 0 : Math.max(-0.2, Math.min(0.2, -d * lean * 0.28));
 
     // Бросок вратаря: тело валится вперёд по направлению прыжка и
     // отрывается от земли, руки вытянуты. Разворот уже смотрит туда же.
     const dive = p.dive;
     parts.shadow.visible = !dive;
-    const bend = p.hands ? -1.35 : dive ? -0.12 : moving ? -0.91 : -0.28;
+    const bend = p.hands ? -1.35 : dive ? -0.12 : -0.28 - 0.86 * Math.sqrt(pace);
     for (const arm of [parts.armL, parts.armR]) arm.userData.elbow.rotation.x = bend;
     if (p.hands || dive) g.rotation.y = yaw;
     if (dive) {
@@ -1115,16 +1164,19 @@ window.Scene3D = (function () {
       parts.armR.rotation.z = lerp(parts.armR.rotation.z, 0, 0.2);
     }
     if (moving) {
-      const amp = Math.min(1.1, 0.5 + spd / 130);
-      parts.legL.rotation.x = Math.sin(ph) * amp;
-      parts.legR.rotation.x = Math.sin(ph + Math.PI) * amp;
-      parts.kneeL.rotation.x = Math.max(0, -Math.sin(ph)) * 1.2;
-      parts.kneeR.rotation.x = Math.max(0, -Math.sin(ph + Math.PI)) * 1.2;
+      const amp = Math.sqrt(pace) * 0.86;
+      const swing = Math.sin(ph) * amp;
+      parts.legL.rotation.x = swing - pace * 0.29;
+      parts.legR.rotation.x = -swing - pace * 0.29;
+      // После отталкивания пятка поднимается, затем нога распрямляется.
+      const flex = Math.sin(ph - 0.83);
+      parts.kneeL.rotation.x = 0.08 + Math.max(0, flex) * amp * 1.52;
+      parts.kneeR.rotation.x = 0.08 + Math.max(0, -flex) * amp * 1.52;
       if (!cheering) {
         parts.armL.rotation.x = Math.sin(ph + Math.PI) * amp * 0.7;
         parts.armR.rotation.x = Math.sin(ph) * amp * 0.7;
       }
-      g.position.y = Math.abs(Math.sin(ph)) * 0.05;
+      g.position.y = Math.sin(ph) ** 2 * 0.063 * pace;
     } else {
       const s = Math.sin(sceneTime * 2 + p.id) * 0.05;
       parts.legL.rotation.x = lerp(parts.legL.rotation.x, 0, 0.2);
@@ -1149,10 +1201,19 @@ window.Scene3D = (function () {
       parts.armL.rotation.x = parts.armR.rotation.x = -1.62;
       parts.armL.rotation.z = -0.35; parts.armR.rotation.z = 0.35;
     } else if (p.kickT > 0) {
-      const swing = Math.sin(Math.PI * (1 - p.kickT / 0.32));
-      parts.legR.rotation.x = 0.38 - swing * 1.68;
-      parts.kneeR.rotation.x = 0.6 * (1 - swing);
-      parts.armL.rotation.z = 0.75 * swing;
+      const u = 1 - p.kickT / 0.32;
+      const swing = Math.sin(Math.PI * Math.min(1, u + 0.13));
+      const weight = 1 - smooth((u - 0.5) * 2);
+      parts.legR.rotation.x = lerp(parts.legR.rotation.x, -1.2 * swing, weight);
+      parts.kneeR.rotation.x *= 1 - weight;
+      parts.armL.rotation.z = 0.83 * swing;
+      parts.upper.rotation.y -= 0.25 * swing;
+    } else if (p === active && charge != null) {
+      const wind = 0.24 + 0.76 * Math.min(1, charge * 2);
+      parts.legR.rotation.x = lerp(parts.legR.rotation.x, 0.5, wind);
+      parts.kneeR.rotation.x = lerp(parts.kneeR.rotation.x, 1.05, wind);
+      parts.armL.rotation.z = 0.65 * wind;
+      parts.upper.rotation.y += 0.28 * wind;
     }
     parts.ring.visible = playing && active === p;
   }
@@ -1164,6 +1225,9 @@ window.Scene3D = (function () {
     sceneTime += dt;
     if (!playerMeshes.length) buildPlayers(gs.players);
 
+    const intro = gs.state === "intro";
+    const open = intro ? smooth((gs.introT - 0.22) / 0.96) * (1 - smooth((gs.introT - 4.42) / 1.05)) : 0;
+    for (const {leaf, sign} of gateLeaves) leaf.rotation.y = -sign * 1.67 * open;
     showGuide(gs);
     showcase.visible = gs.state === "menu";
     for (const mesh of playerMeshes) mesh.visible = !showcase.visible;
@@ -1182,7 +1246,7 @@ window.Scene3D = (function () {
     menuDrawn = false;
     for (const p of gs.players)
       updatePlayer(playerMeshes[p.id], p, gs.active, gs.state === "playing",
-                   gs.celebrating && p.team === gs.celebrateTeam);
+                   gs.celebrating && p.team === gs.celebrateTeam, dt, gs.guide?.charge, intro);
 
     // Мяч
     const b = gs.ball;
@@ -1204,8 +1268,7 @@ window.Scene3D = (function () {
     ballMesh.rotation.x += b.vz * dt * S * 5;
     ballMesh.rotation.z -= b.vx * dt * S * 5;
 
-    // Салюты во время заставки
-    updateFireworks(dt, (gs.state === "intro" && gs.introActive) || !!gs.celebrating);
+    updateFans(dt, gs.celebrating);
     updateNets(dt);
     for (const hit of gs.netHits) {
       if (hit.seq > lastNetHit) { hitNet(hit); lastNetHit = hit.seq; }
@@ -1226,15 +1289,16 @@ window.Scene3D = (function () {
     // отъехать настолько, чтобы вся коробка попала в кадр.
     const cz = lookZ - horiz;
 
-    // На заставке камера с того же места смотрит выше — в кадр попадают
-    // калитка, дома и салюты. К свистку взгляд плавно съезжает на мяч.
-    const targetLook = gs.state === "intro" ? CAM_LOOK_INTRO : CAM_LOOK_Y;
-    camLookY += (targetLook - camLookY) * Math.min(1, 2.5 * dt);
-
+    if (intro) {
+      cameraZoom = 1;
+      introCamera(gs.introT, camY, horiz);
+      renderer.render(scene, camera);
+      return;
+    }
     cameraZoom += ((gs.celebrating ? 0.73 : 1) - cameraZoom) * (1 - Math.exp(-6 * dt));
     const zoom = cameraZoom;
     camera.position.set(fx, camY * zoom, lookZ + (cz - lookZ) * zoom);
-    camera.lookAt(fx, camLookY, lookZ);
+    camera.lookAt(fx, CAM_LOOK_Y, lookZ);
 
     renderer.render(scene, camera);
   }

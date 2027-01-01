@@ -3,13 +3,16 @@
 // with the cache used only as an offline fallback. This avoids users getting
 // stuck on a stale cached version after an update.
 // Номер держать равным APP_VERSION в game.js — он же показан в меню.
-const CACHE = "mini-football-v63";
+const CACHE = "mini-football-v64";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./physics.js",
   "./game.js",
+  "./match-audio.js",
+  "./assets/audio/yard.mp3",
+  "./assets/audio/cheer.mp3",
   "./scene.js",
   "./net.js",
   "./vendor/three.min.js",

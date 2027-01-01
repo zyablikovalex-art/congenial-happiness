@@ -12,6 +12,7 @@ GitHub Pages: https://zyablikovalex-art.github.io/congenial-happiness/
 | `scene.js` | только отрисовка (Three.js), ничего не решает |
 | `physics.js` | все настраиваемые числа физики, с расшифровкой в метрах |
 | `net.js` | транспорт для игры по сети |
+| `match-audio.js`, `assets/audio/` | звуки матча, фон двора и реакция зрителей |
 | `sw.js` | service worker, офлайновый кэш |
 
 ## Версия релиза

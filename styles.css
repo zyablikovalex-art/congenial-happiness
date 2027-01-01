@@ -374,14 +374,6 @@ body.playing #radar { display:block; }
 #mPlay span { font: 34px sans-serif; }
 .mversion { position: absolute; bottom: 32px; right: 44px; color: #ffffffbb; font-weight: 700; }
 /* ---------- Кинематографичные оверлеи (поверх 3D) ---------- */
-#flash {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.1s linear;
-  z-index: 8;
-}
 #cine {
   position: absolute;
   inset: 0;
@@ -835,3 +827,38 @@ button#startBtn:active { transform: scale(0.96); }
   .stick { width: 128px; height: 128px; margin-left: 8px; }
   .knob { width: 56px; height: 56px; margin: -28px 0 0 -28px; }
 }
+
+#soundBtn {
+  position: fixed; z-index: 14;
+  right: calc(60px + env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top));
+  width: 38px; height: 38px; display: grid; place-items: center;
+  background: #071420cf; color: white; border: 1px solid #ffffff40; border-radius: 50%;
+  cursor: pointer; touch-action: manipulation;
+}
+#soundBtn[aria-pressed=true] .muted, #soundBtn[aria-pressed=false] .waves { display: none; }
+@media (max-height: 420px) {
+  #soundBtn { top: calc(4px + env(safe-area-inset-top)); width: 34px; height: 34px; right: calc(55px + env(safe-area-inset-right)); }
+}
+
+/* Перебивки перед стартовым свистком */
+#introStrip { display: none; }
+.walk-on #hud { display: none; }
+.walk-on #introStrip {
+  display: block; position: absolute; inset: 0; pointer-events: none; z-index: 8;
+  background: linear-gradient(0deg,#020b16ad,transparent 30%,transparent 86%,#020b1655);
+  font-family: Onest, sans-serif;
+}
+#introCaption {
+  position: absolute; bottom: 8%; left: 5%; border-left: .72vh solid var(--lime);
+  padding: .5vh 0 .5vh 2.4vh; text-transform: uppercase;
+  text-shadow: 0 2px 12px #070d18c9;
+}
+#introCaption small { display:block; font-size:clamp(10px,2vh,18px); font-weight:800; letter-spacing:.2em; color: var(--lime); }
+#introCaption b { display:block; font: 800 min(5vh,4vw)/1.3 Unbounded,sans-serif; transform: skew(-7deg); }
+#skipIntro {
+  position:absolute; bottom:8%; right: 4%; pointer-events:auto; background:#071420ae;
+  padding: .7em 1.1em; border: 1px solid #fff5; border-radius: 999px;
+  color:white; cursor:pointer; font: 700 clamp(12px,2.1vh,18px) Onest,sans-serif;
+}
+#skipIntro span { margin-left:.4em; color:var(--lime); }
+#introProgress { position:absolute; bottom:0; width:100%; height:3px; background:var(--lime); transform-origin:left; }
