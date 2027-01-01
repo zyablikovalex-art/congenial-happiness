@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 66;
+const APP_VERSION = 67;
 
 /* =========================================================================
    Футбол 5 на 5 — 3D (Three.js), альбомная ориентация.
@@ -881,8 +881,12 @@ function doShoot(p, f) {
   ball.spin = v.spin;
   stats[p.team].shots++; ball.shotTeam = p.team;
   const keeper = players.find(o => o.isGK && o.team !== p.team);
-  if (keeper) keeper.reaction = 0.125 + 0.045*nrand(F+p.id) +
-    0.034*clamp(hyp(keeper.vx,keeper.vz)/GK_SPEED,0,1);
+  if (keeper) {
+    keeper.reaction = 0.125 + 0.045*nrand(F+p.id) +
+      0.034*clamp(hyp(keeper.vx,keeper.vz)/GK_SPEED,0,1);
+    // В упор нет времени для нового прыжка. Раскрываемся навстречу удару.
+    if (!keeper.dive && !keeper.saveDelay && dist(keeper,ball)<215) keeper.blockT = 0.31;
+  }
 }
 
 function shotVector(p, f, spread) {
@@ -1180,6 +1184,13 @@ function keeperReach(p, dx, dz) {
   if (d && d.t >= GK_DIVE_TIME) return null;
   const dist = hyp(dx,dz);
   if (!d) {
+    if (!ball.owner && p.blockT>0) {
+      const open = clamp((0.31-p.blockT)/0.095,0,1);
+      const side = dx*p.dirz - dz*p.dirx;
+      const front = dx*p.dirx + dz*p.dirz;
+      const edge = hyp(front/24,side/(GK_REACH*(0.26+0.25*open)));
+      return edge<=1 && ball.h<=73-12*edge ? edge : null;
+    }
     const radius = GK_REACH * (ball.owner ? 0.32 : p.reaction > 0 ? 0.26 : 0.44);
     const edge = dist / radius;
     const top = (p.reaction > 0 ? 74 : 82) - 13 * (Math.abs(dz) / radius) ** 2;
@@ -1218,7 +1229,7 @@ function keeperContact() {
     const stretch = Math.abs(dz) / GK_REACH;
     const limit = 1030 - Math.max(0,ball.h-55)*3.3 - stretch*175 -
       (p.dive ? 34 : 0) - (p.reaction > 0 ? 300 : 0);
-    const parry = !ball.owner && (relative > limit ||
+    const parry = !ball.owner && (p.blockT>0 || relative > limit ||
       (relative > 430 && edge > 0.88 && stretch > 0.55));
     if (ball.shotTeam === 1-p.team) stats[p.team].saves++;
     ball.lastTeam = p.team; ball.lastTouch = p;
@@ -1239,6 +1250,7 @@ function keeperContact() {
       p.saveDelay = 0.27;
       return true;
     }
+    p.committed = false;
     p.hands = true;
     p.holdT = 0;
     p.catchHeight = ball.h;
@@ -1286,13 +1298,25 @@ function holdSave(p, dt) {
   p.holdT += dt;
   if (p.dive) { advanceDive(p,dt); return; }
   const human = isHumanTeam(p.team);
-  if (human) {
-    const v = inputVectorFor(p), len = hyp(v.x, v.z);
-    if (len > 0.15) { p.dirx = v.x / len; p.dirz = v.z / len; }
+  const dir = p.team ? -1 : 1;
+  const mate = keeperOutlet(p);
+  const v = human ? inputVectorFor(p) : null;
+  const aiming = v && hyp(v.x,v.z)>0.15;
+  const dx = aiming ? v.x : mate ? mate.x-p.x : dir;
+  const dz = aiming ? v.z : mate ? mate.z-p.z : 0;
+  const len = hyp(dx,dz) || 1;
+  // После фиксации делаем пару шагов под ввод мяча, оставаясь в штрафной.
+  if (p.holdT>0.29) {
+    const depth = p.team ? PITCH_L-p.x : p.x;
+    const stride = clamp((GK_OUT_MAX-depth-30)/55,0,1);
+    const pace = p.holdT<1 && dx*dir>0 && inKeeperArea(p.team,{
+      x:p.x+dx/len*45,z:p.z+dz/len*45
+    }) ? 92*stride : 0;
+    moveActor(p,dx/len,dz/len,pace,dt);
+    p.dirx = dx/len; p.dirz = dz/len;
   }
   if (p.holdT < (human ? 3.5 : 1.1)) return;
-  const mate = keeperOutlet(p);
-  p.dirx = p.team ? -1 : 1; p.dirz = 0;
+  p.dirx = dir; p.dirz = 0;
   if (mate) doPass(p,clamp(dist(p,mate)/930,0.54,1),mate);
   else doLob(p,0.66);
 }
@@ -1467,10 +1491,21 @@ function predictBallAtGoal(goalX, maxT, keeperX = goalX) {
 }
 
 function keeperMove(p, tx, tz, speed, dt) {
-  moveTo(p,tx,tz,speed,dt);
+  const dxTarget = tx-p.x, dzTarget = tz-p.z;
+  const gap = hyp(dxTarget,dzTarget);
+  const toward = (dxTarget*p.dirx + dzTarget*p.dirz)/(gap || 1);
+  // Под длинный рывок разворачиваем плечи, назад отходим короткими шагами.
+  const cap = toward < -0.5 ? GK_SPEED*0.86 : speed;
+  const pace = gap < 4 ? 0 : Math.min(cap, Math.sqrt(2*ACCEL*0.63*(gap-4)), gap*10);
+  moveActor(p,pace ? dxTarget/gap : 0,pace ? dzTarget/gap : 0,pace,dt);
   // Приставные шаги: вратарь продолжает смотреть на мяч даже при отходе.
   const dx = ball.x-p.x, dz = ball.z-p.z, len = hyp(dx,dz);
-  if (len > 2) { p.dirx = dx/len; p.dirz = dz/len; }
+  if (len > 2) {
+    const run = clamp((hyp(p.vx,p.vz)-165)/95,0,1);
+    const x = dx/len + run*p.vx/140, z = dz/len + run*p.vz/140;
+    const norm = hyp(x,z) || 1;
+    p.dirx = x/norm; p.dirz = z/norm;
+  }
 }
 
 function launchSave(p, dz, height, time, jump) {
@@ -1491,7 +1526,7 @@ function launchSave(p, dz, height, time, jump) {
 // Для высоких мячей учитываем время отталкивания, для низких — гонку с нападающим.
 function interception(p, goal, dir) {
   const b = { ...ball };
-  const speed = GK_SPEED*1.48;
+  const speed = GK_SPEED*1.67;
   for (let i=1; i<=27; i++) {
     const t = i/30;
     advanceFlight(b,1/30);
@@ -1510,6 +1545,7 @@ function interception(p, goal, dir) {
 function gkControl(p, dt) {
   const goal = p.team ? PITCH_L : 0, dir = p.team ? -1 : 1;
   const center = PITCH_W/2;
+  if (!ball.owner || ball.owner.team === p.team) p.committed = false;
   if (p.dive) { advanceDive(p,dt); return; }
   if (p.saveDelay > 0 || (p.reaction > 0 && !ball.owner)) {
     p.reaction = Math.max(0,p.reaction-dt);
@@ -1524,7 +1560,7 @@ function gkControl(p, dt) {
     const {t,z,h} = pred.intercept;
     const dz = z-p.z;
     const jump = h>76 && Math.abs(dz)<GK_REACH*0.34;
-    if (t < (jump ? 0.24 : 0.32) && (jump || Math.abs(dz)>GK_REACH*0.38 || h>76) && h<120) {
+    if (!p.blockT && t < (jump ? 0.24 : 0.32) && (jump || Math.abs(dz)>GK_REACH*0.38 || h>76) && h<120) {
       launchSave(p,dz,h,t,jump);
       return;
     }
@@ -1536,41 +1572,59 @@ function gkControl(p, dt) {
     if (meet) {
       if (meet.h>79 && meet.t<=0.24 && dist(p,meet)<30 && ball.backPassTeam!==p.team)
         launchSave(p,0,meet.h,meet.t,true);
-      else keeperMove(p,meet.x,meet.z,GK_SPEED*1.48,dt);
+      else keeperMove(p,meet.x,meet.z,GK_SPEED*1.67,dt);
       return;
     }
   }
 
-  // Держим биссектрису угла между штангами, сужая створ при выходе один на один.
+  // Оцениваем движение нападающего по корпусу, чтобы касания при ведении
+  // не переключали выход и отступление на каждом шаге.
   const carrier = ball.owner;
-  const threat = carrier && carrier.team!==p.team && range<GK_RUSH_R && Math.abs(side)<GOAL_HALF+105;
-  const covered = threat && players.some(o => !o.isGK && o.team===p.team &&
-    (carrier.x-o.x)*dir>0 && dist(o,carrier)<115);
-  const rush = threat && !covered;
+  const danger = carrier && carrier.team !== p.team;
+  const closing = danger ? -dir*carrier.vx : 0;
+  const distance = danger ? hyp(carrier.x-goal,carrier.z-center) : range;
+  const trigger = GK_RUSH_R * 1.27 + clamp(closing*0.68,0,180);
+  const channel = Math.abs(side) < GOAL_HALF + (p.committed ? 193 : 150);
+  const covered = danger && players.some(o => {
+    if (o.isGK || o.team !== p.team || isFrozen(o)) return false;
+    const ahead = (carrier.x-o.x)*dir;
+    return ahead>0 && ahead<145 && Math.abs(o.z-carrier.z)<55;
+  });
+  // Уже начатый выход продолжаем до сближения, пока форвард не ушёл вбок
+  // или назад. Защитник на линии удара позволяет остаться ближе к воротам.
+  p.committed = !!(danger && channel && closing > -95 &&
+    distance < trigger + (p.committed ? 105 : 0) &&
+    (!covered || (p.committed && dist(p,carrier)<170)));
+
   const near = clamp(1-range/(GK_RUSH_R*2.7),0,1);
-  let out = 34 + near*GK_OUT_MAX*0.38;
-  if (rush) {
-    // Сближаемся до стойки. В ноги идём только при длинном касании.
-    const loose = dist(carrier,ball)>43 && dist(p,ball)<135;
+  let out = 42 + near*GK_OUT_MAX*0.43;
+  let speed = GK_SPEED;
+  if (p.committed) {
     const gap = dist(p,ball);
-    if (loose && gap>30 && gap<90 && (ball.x-p.x)*dir>0 &&
-        (carrier.x-ball.x)*dir>28 && inKeeperArea(p.team,ball)) {
-      // Мяч отпущен вперёд. Скользим к нему без подруливания в полёте.
+    const exposed = (carrier.x-ball.x)*dir;
+    if (exposed>20 && gap>29 && gap<79 && (ball.x-p.x)*dir>0 &&
+        inKeeperArea(p.team,ball) && closing > -10) {
+      // Короткий бросок в ноги, когда мяч свободен перед нападающим.
       const x = (ball.x-p.x)/gap, z = (ball.z-p.z)/gap;
-      const speed = Math.min(GK_DIVE_SPEED*0.48,(gap-20)*5);
-      p.dive = {t:0,x,z,speed,jump:false,high:35};
+      const push = Math.min(GK_DIVE_SPEED*0.48,(gap-20)*5);
+      p.dive = {t:0,x,z,speed:push,jump:false,high:35};
       p.dirx = x; p.dirz = z;
-      p.vx = x*speed; p.vz = z*speed;
+      p.vx = x*push; p.vz = z*push;
       return;
     }
-    out = loose ? depth : Math.min(depth-68, Math.max(out,depth*0.52));
+    const burst = clamp((GK_RUSH_R*1.55-distance)/(GK_RUSH_R*0.67),0,1);
+    const target = GK_OUT_MAX*(0.62+0.38*burst);
+    // В упор останавливаемся и раскрываемся перед ударом, не пятимся
+    // синхронно с нападающим.
+    out = Math.min(target,Math.max((p.x-goal)*dir,depth-58));
+    speed *= gap>115 ? 1.68 : 1.08;
   }
   const angle = (Math.atan2(side-GOAL_HALF,depth) + Math.atan2(side+GOAL_HALF,depth))/2;
-  out = clamp(Math.min(out,depth-12)*Math.cos(angle),PLR_R,GK_OUT_MAX);
+  out = clamp(Math.min(out*Math.cos(angle),depth-8),PLR_R,GK_OUT_MAX);
   const lateral = side - (depth-out)*Math.tan(angle);
-  const width = GOAL_HALF - PLR_R;
+  const width = GOAL_HALF - PLR_R + (p.committed ? out*0.27 : 0);
   const z = center + clamp(lateral,-width,width);
-  keeperMove(p,goal+dir*out,z,GK_SPEED*(rush ? 1.46 : 1),dt);
+  keeperMove(p,goal+dir*out,z,speed,dt);
 }
 
 
@@ -1700,7 +1754,7 @@ function kickoffReset(kickTeam) {
     const target = openingPosition(p, kickTeam);
     p.x = target.x; p.z = target.z; p.vx = 0; p.vz = 0;
     p.dirx = p.team === 0 ? 1 : -1; p.dirz = 0;
-    p.dive = null; p.holdT = 0; p.hands = false; p.reaction = 0; p.saveDelay = 0; p.kickT = p.parryT = p.throwT = 0;
+    p.committed = false; p.blockT = 0; p.dive = null; p.holdT = 0; p.hands = false; p.reaction = 0; p.saveDelay = 0; p.kickT = p.parryT = p.throwT = 0;
   }
   ball.x = PITCH_L / 2; ball.z = PITCH_W / 2; ball.h = 0;
   ball.vx = 0; ball.vz = 0; ball.vh = 0; ball.owner = null; ball.cooldown = 0.25; ball.returnDelay = 0;
@@ -1895,6 +1949,7 @@ function step(dt) {
     if (p.kickT > 0) p.kickT -= dt;
     if (p.parryT > 0) p.parryT -= dt;
     if (p.throwT > 0) p.throwT -= dt;
+    if (p.blockT > 0) p.blockT = Math.max(0,p.blockT-dt);
     if (p.hands && ball.owner === p) holdSave(p, dt);
     else if (p === activeOf[0] && isHumanTeam(0)) userMove(p, dt);
     else if (p === activeOf[1] && isHumanTeam(1)) userMove(p, dt);
@@ -1990,7 +2045,7 @@ function maybeSendSnapshot(dt) {
   ];
   for (const p of players) { a.push(r1(p.x), r1(p.z)); }
   a.push(netHitSeq, netHits, players.filter(p => p.isGK).map(p =>
-    [p.id, p.dive, p.hands, p.dirx, p.dirz, p.parryT, p.holdT, p.catchHeight, p.throwT]),
+    [p.id, p.dive, p.hands, p.dirx, p.dirz, p.parryT, p.holdT, p.catchHeight, p.throwT, p.blockT]),
     players.map(p => p.kickT || 0), stats);
   Net.send({ t: "s", a });
 }
@@ -2045,9 +2100,9 @@ function applySnapshot(a) {
   }
   if (a.length > k) {
     netHitSeq = a[k++]; netHits = a[k++];
-    for (const [id, dive, hands, dx, dz, parryT, holdT, catchHeight, throwT] of a[k++]) {
+    for (const [id, dive, hands, dx, dz, parryT, holdT, catchHeight, throwT, blockT] of a[k++]) {
       const p = players[id];
-      Object.assign(p, { dive, hands, dirx: dx, dirz: dz, parryT, holdT, catchHeight, throwT });
+      Object.assign(p, { dive, hands, dirx: dx, dirz: dz, parryT, holdT, catchHeight, throwT, blockT });
     }
     for (const p of players) {
       const remaining = a[k][p.id];
@@ -2078,7 +2133,7 @@ function smoothToTargets(dt) {
     p.evx = (p.evx || 0) * decay; p.evz = (p.evz || 0) * decay;
     p.tx += p.evx * dt; p.tz += p.evz * dt;
 
-    if (p === own) {
+    if (p === own && !p.hands && !p.dive) {
       // Свой игрок уже сдвинут локально — только гасим расхождение с хостом.
       const err = hyp(p.tx - p.x, p.tz - p.z);
       const kk = err > 140 ? 1 : Math.min(1, 3 * dt); // сильно разошлись — притянуть сразу

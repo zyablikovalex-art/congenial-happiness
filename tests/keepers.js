@@ -64,6 +64,27 @@
     for (let i=0; i<90; i++) gkControl(keeper,SIM_DT);
     check(keeper.z>z && keeper.z<MOUTH_HI && keeper.dirx*dir>0, "near post positioning");
 
+    setup(730,0,0,0);
+    ball.owner = attacker;
+    attacker.vx = -dir*230;
+    for (let i=0; i<70; i++) {
+      ball.x -= dir*230*SIM_DT;
+      attacker.x = ball.x + 25*dir; attacker.z = z;
+      gkControl(keeper,SIM_DT);
+    }
+    check(keeper.committed && (keeper.x-goal)*dir>190, "early breakaway rush");
+    defender.x = attacker.x-80*dir; defender.z = z;
+    gkControl(keeper,SIM_DT);
+    check(!keeper.committed, "defender covers the shot");
+
+    setup(170,0,0,0);
+    ball.owner = attacker;
+    doShoot(attacker,0.65);
+    check(keeper.blockT>0 && !keeper.dive, "close range spread");
+    keeper.blockT = 0.19;
+    Object.assign(ball,{x:keeper.x+6*dir,z:z+38,h:20});
+    check(keeperContact() && !keeper.hands, "block with extended arm");
+
     setup(130,0,0,0);
     ball.owner = attacker;
     attacker.x = ball.x + 52*dir;

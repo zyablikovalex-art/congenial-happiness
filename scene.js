@@ -1255,6 +1255,92 @@ window.Scene3D = (function () {
     return THIGH*Math.cos(hip) + SHIN*Math.cos(hip+flex) + .068*Math.cos(pitch) + tip;
   }
 
+  // Приставной шаг. Координаты опоры храним в метрах относительно поля.
+  // На газоне стопа неподвижна, а таз и колено движутся над ней.
+  function keeperSteps(g, p, parts, dt, ball, blend) {
+    const yaw = g.rotation.y, c = Math.cos(yaw), s = Math.sin(yaw);
+    const x = g.position.x, z = g.position.z;
+    const vx = p.vx*S, vz = p.vz*S;
+    const lateral = vx*c - vz*s, forward = vx*s + vz*c;
+    const speed = Math.hypot(vx,vz);
+    const rush = smooth((forward-2.95)/1.85);
+    const near = 1-smooth((Math.hypot(ball.x-p.x,ball.z-p.z)-80)/580);
+    const clock = sceneTime*3.8 + p.id;
+    const danger = ball.owner?.team === p.team ? 0 : near;
+    parts.alert = lerp(parts.alert ?? danger,danger,blend);
+    const alert = parts.alert;
+    const block = p.blockT>0 ? smooth((0.31-p.blockT)/0.09)*smooth(p.blockT/0.15) : 0;
+    const width = 0.195 + 0.11*block + 0.09*alert + 0.035*Math.min(1,Math.abs(lateral));
+    const duration = Math.max(0.095,0.205/(1+speed*0.39));
+    const stance = 1-rush;
+    if (stance < 0.01) { parts.steps = null; return; }
+    let steps = parts.steps;
+    if (!steps || Math.hypot(x-steps.x,z-steps.z)>0.8) {
+      steps = parts.steps = { x, z, next: lateral < 0 ? -1 : 1,
+        feet: [-1,1].map(sign => ({ sign, x:x+sign*width*c, z:z-sign*width*s, lift:0 })) };
+    }
+    steps.x = x; steps.z = z;
+    let height = HIP - 0.035 - 0.14*block - 0.063*alert + 0.009*Math.sin(clock);
+    let shift = 0;
+    const stepInProgress = !!steps.swing;
+    for (const f of steps.feet) {
+      const fx = x + f.sign*width*c, fz = z - f.sign*width*s;
+      const error = Math.hypot(f.x-fx,f.z-fz);
+      if (!stepInProgress && !steps.swing && (error>0.075 || speed>0.38) &&
+          (f.sign===steps.next || speed<0.18)) {
+        steps.swing = f;
+        f.age = 0; f.duration = duration;
+        f.startX = f.x; f.startZ = f.z;
+      }
+      if (steps.swing===f) {
+        f.age += dt;
+        const u = Math.min(1,f.age/f.duration);
+        const lead = (1.42-u)*f.duration;
+        f.x = lerp(f.startX,fx+vx*lead,smooth(u));
+        f.z = lerp(f.startZ,fz+vz*lead,smooth(u));
+        f.lift = 4*u*(1-u)*Math.min(0.16,0.052+speed*0.034);
+        shift = -f.sign*4*u*(1-u);
+        if (u===1) { steps.swing = null; steps.next = -f.sign; }
+      }
+      f.side = ((f.x-x)*c-(f.z-z)*s)/g.scale.x - f.sign*0.099;
+      f.front = ((f.x-x)*s+(f.z-z)*c)/g.scale.z;
+      // Опускаем таз, чтобы даже на широком шаге не растягивать ногу.
+      const reach = (THIGH+SHIN-0.007)**2 - f.side**2 - f.front**2;
+      height = Math.min(height,Math.sqrt(Math.max(0.30,reach))+0.068+f.lift);
+    }
+    height += Math.abs(shift)*0.006;
+    const sway = Math.sin(clock*1.35)*0.029 + shift*0.085;
+    g.position.y = lerp(g.position.y,(height-HIP)*g.scale.y,stance);
+    parts.upper.rotation.z = lerp(parts.upper.rotation.z,-sway-0.065*lateral,stance);
+    parts.upper.rotation.x = lerp(parts.upper.rotation.x,0.10+0.21*alert+0.025*forward,stance);
+    parts.head.rotation.x -= stance*(0.07+0.14*alert);
+    for (const f of steps.feet) {
+      const leg = f.sign < 0 ? parts.legL : parts.legR;
+      const knee = f.sign < 0 ? parts.kneeL : parts.kneeR;
+      const foot = f.sign < 0 ? parts.footL : parts.footR;
+      const arm = f.sign < 0 ? parts.armL : parts.armR;
+      const down = height - 0.068 - f.lift;
+      const radius = Math.hypot(down,f.side);
+      const cosKnee = (radius*radius + f.front*f.front - THIGH*THIGH - SHIN*SHIN)/(2*THIGH*SHIN);
+      const flex = Math.acos(Math.max(-1,Math.min(1,cosKnee)));
+      const hip = -Math.atan2(f.front,radius) - Math.atan2(SHIN*Math.sin(flex),THIGH+SHIN*Math.cos(flex));
+      const tilt = Math.atan2(f.side,down);
+      leg.rotation.order = "ZXY";
+      foot.rotation.order = "XZY";
+      leg.rotation.x = lerp(leg.rotation.x,hip,stance);
+      leg.rotation.z = lerp(leg.rotation.z,tilt,stance);
+      knee.rotation.x = lerp(knee.rotation.x,flex,stance);
+      foot.rotation.x = lerp(foot.rotation.x,-hip-flex+f.lift*1.1,stance);
+      foot.rotation.z = -tilt*stance;
+      foot.rotation.y = f.sign*0.16*stance;
+      const reach = Math.min(1,Math.max(0,f.sign*lateral*0.36));
+      arm.rotation.z = lerp(arm.rotation.z,f.sign*(0.29+alert*0.44+reach*0.31+block*0.61)+sway,stance);
+      arm.rotation.x = lerp(arm.rotation.x,-0.17-alert*0.35+0.08*Math.sin(clock+f.sign),stance);
+      const elbow = arm.userData.elbow;
+      elbow.rotation.x = lerp(elbow.rotation.x,-0.48-0.31*alert+0.14*f.sign*shift+block*0.64,stance);
+    }
+  }
+
   function updatePlayer(g, p, active, playing, cheering, dt, charge, intro, alpha, ball) {
     const parts = g.userData.parts;
     const tx = (lerp(p.prevX ?? p.x,p.x,alpha) - L / 2) * S;
@@ -1298,12 +1384,18 @@ window.Scene3D = (function () {
     // Корень модели у стоп. При броске вращаем её вокруг таза, чтобы
     // длина тела не прибавлялась к рассчитанному перемещению дважды.
     const dive = p.dive;
+    const guarding = p.isGK && playing && !cheering && !p.hands && !dive &&
+      ball.owner !== p && !(p.kickT>0);
+    if (!guarding && !(p.hands && !dive && p.holdT>0.28)) parts.steps = null;
+    parts.footL.rotation.z = parts.footR.rotation.z = 0;
     parts.shadow.visible = !dive;
     const bend = p.hands ? -1.35 : dive ? -0.12 : -0.28 - 0.86 * Math.sqrt(pace);
     for (const arm of [parts.armL, parts.armR]) arm.userData.elbow.rotation.x = bend;
-    if (p.hands || dive) g.rotation.y = yaw;
+    if (p.hands && !dive) g.rotation.y += d*(1-blend)*0.28;
     if (dive) {
       const t = dive.t;
+      // Разворот плеч начинается с толчка, а не мгновенно в первом кадре.
+      g.rotation.y += (yaw-g.rotation.y - Math.round((yaw-g.rotation.y)/(2*Math.PI))*2*Math.PI)*smooth(t/0.115);
       const flight = Math.min(1,t/0.5);
       const arc = 4*flight*(1-flight);
       const tuck = p.hands ? smooth(p.holdT/0.19) : 0;
@@ -1315,17 +1407,21 @@ window.Scene3D = (function () {
       parts.upper.rotation.y = roll * fall * 1.52;
       g.rotation.x = fall * (1.51 - Math.min(0.45,height*0.37)*arc);
       const offset = HIP*g.scale.y*Math.sin(g.rotation.x);
-      g.position.x -= offset*dive.x;
-      g.position.z -= offset*dive.z;
-      g.position.y = height*arc + 0.27*fall;
+      g.position.x -= offset*Math.sin(g.rotation.y);
+      g.position.z -= offset*Math.cos(g.rotation.y);
+      const push = Math.sin(Math.PI*Math.min(1,t/0.135));
+      const rise = dive.jump ? 0 : Math.sin(Math.PI*smooth((t-0.57)/0.48));
+      g.position.y = height*arc + 0.27*fall - 0.085*push - 0.16*rise;
       const arms = lerp(-0.45, -2.97, extend);
       parts.armL.rotation.x = parts.armR.rotation.x = lerp(arms,-0.52,tuck);
       parts.armL.rotation.z = 0.13; parts.armR.rotation.z = -0.13;
       for (const arm of [parts.armL,parts.armR]) arm.userData.elbow.rotation.x = lerp(-0.12,-1.35,tuck);
-      parts.legL.rotation.x = -0.23*arc;
-      parts.legR.rotation.x = 0.14*arc;
-      parts.kneeL.rotation.x = 0.62*arc;
-      parts.kneeR.rotation.x = 0.34*arc;
+      const load = 0.36*push + 0.61*rise;
+      parts.legL.rotation.x = -0.23*arc-load;
+      parts.legR.rotation.x = 0.14*arc-load*0.8;
+      parts.kneeL.rotation.x = 0.62*arc+load*2;
+      parts.kneeR.rotation.x = 0.34*arc+load*1.6;
+      parts.upper.rotation.x += 0.29*rise;
       parts.ring.visible = false;
       return;
     }
@@ -1364,39 +1460,20 @@ window.Scene3D = (function () {
       }
       g.position.y = lerp(g.position.y, -0.49*ready*ready, blend);
     }
-    if (p.isGK && playing && !cheering && !p.hands && ball.owner !== p && !p.kickT) {
-      // В створе переступаем боком в стойке, на выходе переходим на бег.
-      const lateral = p.vx*p.dirz - p.vz*p.dirx;
-      const shuffle = Math.min(1,Math.abs(lateral)/105);
-      const guard = 1-smooth((spd-Math.abs(lateral)-65)/110);
-      const weight = Math.sin(ph)*shuffle;
-      parts.legL.rotation.z = lerp(parts.legL.rotation.z,-0.21+0.12*weight,guard);
-      parts.legR.rotation.z = lerp(parts.legR.rotation.z, 0.21+0.12*weight,guard);
-      for (const sign of [-1,1]) {
-        const leg = sign < 0 ? parts.legL : parts.legR;
-        const knee = sign < 0 ? parts.kneeL : parts.kneeR;
-        const foot = sign < 0 ? parts.footL : parts.footR;
-        const arm = sign < 0 ? parts.armL : parts.armR;
-        const flex = 0.31 + Math.max(0,sign*weight)*0.15;
-        leg.rotation.x = lerp(leg.rotation.x,-flex,guard);
-        knee.rotation.x = lerp(knee.rotation.x,2*flex,guard);
-        foot.rotation.x = lerp(foot.rotation.x,-flex,guard);
-        arm.rotation.x = lerp(arm.rotation.x,-0.38,guard);
-        arm.rotation.z = lerp(arm.rotation.z,sign*0.52,guard);
-        arm.userData.elbow.rotation.x = lerp(bend,-0.68,guard);
-      }
-      parts.upper.rotation.x = lerp(parts.upper.rotation.x,0.19,guard);
-      g.position.y = lerp(g.position.y,-0.055+0.015*Math.abs(weight),guard);
-    }
+    if (guarding || (p.hands && p.holdT>0.28)) keeperSteps(g,p,parts,dt,ball,blend);
     if (p.hands) {
       const scoop = Math.max(0, 1 - p.holdT / 0.28) * Math.max(0, 1 - p.catchHeight / 48);
-      parts.legL.rotation.x = parts.legR.rotation.x = -0.88 * scoop;
-      parts.kneeL.rotation.x = parts.kneeR.rotation.x = 1.76 * scoop;
-      g.position.y = -0.27 * scoop;
+      if (p.holdT<=0.28) {
+        parts.legL.rotation.x = parts.legR.rotation.x = -0.88 * scoop;
+        parts.kneeL.rotation.x = parts.kneeR.rotation.x = 1.76 * scoop;
+        g.position.y = -0.27 * scoop;
+      } else {
+        parts.head.rotation.y += 0.42*Math.sin((p.holdT-0.28)*6);
+      }
       parts.armL.rotation.x = parts.armR.rotation.x = -0.52 + 0.41 * scoop;
       parts.armL.userData.elbow.rotation.x = parts.armR.userData.elbow.rotation.x = -1.35 + 0.98 * scoop;
       parts.armL.rotation.z = 0.16; parts.armR.rotation.z = -0.16;
-    } else if (p.parryT > 0) {
+    } else if (p.parryT > 0 && !p.blockT) {
       parts.armL.rotation.x = parts.armR.rotation.x = -1.62;
       parts.armL.rotation.z = -0.35; parts.armR.rotation.z = 0.35;
     } else if (p.throwT > 0) {
