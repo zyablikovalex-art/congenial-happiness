@@ -1515,8 +1515,61 @@ window.Scene3D = (function () {
       plantLeg(f.leg,f.knee,f.foot,f.side,f.front,height-ankle-f.lift,f.pitch,f.twist);
   }
 
+  // Наклон вокруг таза в мировой плоскости импульса. Стопы при зацепе
+  // отстают от корпуса, после приземления игрок опирается на руки и колено.
+  function fallPose(g,p,parts) {
+    const f=p.fall, t=f.t, land=.40-.12*f.force, duration=1.17+.28*f.force;
+    const drop=smooth(t/land), rise=smooth((t-duration+.51)/.51);
+    const prone=drop*(1-rise);
+    const brace=Math.sin(Math.PI*rise);
+    const impact=Math.max(0,t-land);
+    const rebound=impact<.21 ? Math.sin(Math.PI*impact/.21)*.085*f.force : 0;
+    const diff=f.yaw-g.rotation.y;
+    const forward=Math.cos(diff), side=Math.sin(diff);
+    const tilt=prone*(1.47-rebound);
+    const axis=new T.Vector3(Math.cos(f.yaw),0,-Math.sin(f.yaw));
+    const yaw=g.rotation.y;
+    g.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(axis,tilt));
+    const hips=new T.Vector3(0,HIP*g.scale.y,0).applyQuaternion(g.quaternion);
+    g.position.x-=hips.x; g.position.z-=hips.z;
+    g.position.y=lerp(HIP*g.scale.y,.235,prone)-hips.y+rebound-.13*brace;
+    const reach=smooth(t/.16)*(1-rise);
+    parts.upper.rotation.set(.13*brace+.11*prone*forward,.27*f.side*prone,.09*side*prone);
+    parts.head.rotation.x=-.19*forward*prone;
+    for (const sign of [-1,1]) {
+      const leg=sign>0 ? parts.legR : parts.legL;
+      const knee=sign>0 ? parts.kneeR : parts.kneeL;
+      const foot=sign>0 ? parts.footR : parts.footL;
+      const arm=sign>0 ? parts.armR : parts.armL;
+      const lead=sign===f.side;
+      const fold=(lead ? .72 : .34)*(f.trip ? 1 : .65)*prone;
+      leg.rotation.set(-.12-.72*brace-.28*fold+.16*forward*prone,0,sign*.09-.10*side*prone);
+      knee.rotation.x=.22+fold+1.23*brace;
+      foot.rotation.set(-.14-.41*fold,0,0);
+      arm.rotation.x=-reach*(1.48*forward+.12*sign)-.56*brace;
+      arm.rotation.z=-sign*(.14+.68*reach);
+      arm.userData.elbow.rotation.x=-.32-.93*prone;
+    }
+    // Не опускаем колено, пятку или носок под поверхность в момент подъёма.
+    g.updateMatrixWorld(true);
+    let floor=0;
+    for (const foot of [parts.footL,parts.footR]) {
+      const m=foot.matrixWorld.elements;
+      floor=Math.min(floor,foot.parent.matrixWorld.elements[13]-.066,
+        m[13]-.068*m[5]+Math.min(-.062*m[9],.19*m[9]));
+    }
+    g.position.y-=floor;
+    parts.ring.visible=parts.shadow.visible=false;
+    // Сохраняем исходный угол для следующего кадра, когда вращение снято.
+    parts.fallYaw=yaw;
+  }
+
   function updatePlayer(g, p, active, playing, cheering, dt, charge, intro, alpha, ball) {
     const parts = g.userData.parts;
+    if (parts.fallYaw!=null) {
+      g.rotation.set(0,parts.fallYaw,0,"YXZ");
+      parts.fallYaw=null;
+    }
     if (p.dive && !parts.preJump) {
       parts.preJumpY = g.position.y;
       parts.preJump = [parts.legL,parts.legR,parts.kneeL,parts.kneeR,parts.footL,parts.footR,
@@ -1704,6 +1757,7 @@ window.Scene3D = (function () {
       parts.armL.rotation.z = 0.65 * wind;
       parts.upper.rotation.y += 0.28 * wind;
     }
+    if (p.fall) { fallPose(g,p,parts); return; }
     parts.shadow.position.y = .012 - g.position.y;
     parts.ring.position.y = .02 - g.position.y;
     parts.ring.visible = playing && active === p;
@@ -1735,9 +1789,12 @@ window.Scene3D = (function () {
       return;
     }
     menuDrawn = false;
-    for (const p of gs.players)
+    for (const p of gs.players) {
+      playerMeshes[p.id].visible=!p.off;
+      if (p.off) continue;
       updatePlayer(playerMeshes[p.id], p, gs.active, gs.state === "playing",
                    gs.celebrating && p.team === gs.celebrateTeam, dt, gs.guide?.charge, intro, gs.alpha, gs.ball);
+    }
 
     // Мяч
     const b = gs.ball;

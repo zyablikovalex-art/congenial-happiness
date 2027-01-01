@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 70;
+const APP_VERSION = 71;
 
 /* =========================================================================
    Футбол 5 на 5 — 3D (Three.js), альбомная ориентация.
@@ -194,7 +194,7 @@ const ball = { x: PITCH_L / 2, z: PITCH_W / 2, h: 0, vx: 0, vz: 0, vh: 0, owner:
 // ---- Состояние матча ----
 let state = "menu";        // menu | playing | over
 let scoreYou = 0, scoreCpu = 0;
-const stats = [0, 1].map(() => ({ shots: 0, passes: 0, saves: 0 }));
+const stats = [0, 1].map(() => ({ shots: 0, passes: 0, saves: 0, fouls:0, yellow:0, red:0 }));
 let timeLeft = MATCH_SECONDS;
 let celebrate = 0;
 const CELEBRATE_TIME = 3.2;   // секунд празднования после гола
@@ -275,7 +275,7 @@ let autoPlay = false;
 // Только в матче с ИИ — в сетевой игре той командой играет живой человек.
 let freezeOpp = false;
 
-function isFrozen(p) { return freezeOpp && netMode === "ai" && p.team !== myTeam; }
+function isFrozen(p) { return p.off || p.fall || freezeOpp && netMode === "ai" && p.team !== myTeam; }
 
 function applyCamSettings(s, save) {
   Scene3D.setCamera(s);
@@ -613,17 +613,19 @@ function showPowerBar(action, frac) {
 function hidePowerBar() { if (barEl) barEl.hidden = true; }
 
 function beginPass() {
-  if (state !== "playing" || active?.strike) return;
+  if (decision?.penalty) return;
+  if (state !== "playing" || active?.strike || active?.fall || (decision && (!decision.ready || decision.team!==myTeam))) return;
   if (active && ball.owner === active) { charge.action = "pass"; charge.t = 0; }
   else actionQueue.push({ type: "tackle" }); // мяч не у нас — сразу отбор
 }
 function beginShoot() {
-  if (state !== "playing" || active?.strike) return;
+  if (state !== "playing" || active?.strike || active?.fall || (decision && (!decision.ready || decision.team!==myTeam))) return;
   if (active && ball.owner === active) { charge.action = "shoot"; charge.t = 0; }
   else actionQueue.push({ type:"slide" });
 }
 function beginLob() {
-  if (state !== "playing" || active?.strike) return;
+  if (decision?.penalty) return;
+  if (state !== "playing" || active?.strike || active?.fall || (decision && (!decision.ready || decision.team!==myTeam))) return;
   if (active && ball.owner === active) { charge.action = "lob"; charge.t = 0; }
 }
 function releaseCharge(action) {
@@ -855,7 +857,7 @@ function moveTo(p, tx, tz, speed, dt) {
 
 function anyOpponentWithin(p, r) {
   for (const o of players) {
-    if (o.team === p.team) continue;
+    if (o.off || o.fall || o.team === p.team) continue;
     if (dist(o, p) < r) return true;
   }
   return false;
@@ -987,7 +989,7 @@ function passDirection(p, opts) {
   // Ищем партнёра в секторе прицела (совпадение направления важнее всего).
   let best = null, bestScore = -1e9;
   for (const t of players) {
-    if (t.team !== p.team || t === p || t.isGK) continue;
+    if (t.off || t.fall || t.team !== p.team || t === p || t.isGK) continue;
     const dx = t.x - p.x, dz = t.z - p.z, d = hyp(dx, dz);
     if (d < 30 || d > maxDist) continue;
     const align = (dx * aimx + dz * aimz) / d;   // -1..1: насколько партнёр в сторону прицела
@@ -1006,7 +1008,7 @@ function laneRisk(from, to) {
   const x = to.x - from.x, z = to.z - from.z;
   let risk = 0;
   for (const o of players) {
-    if (o.team === from.team) continue;
+    if (o.off || o.fall || o.team === from.team) continue;
     const t = clamp(((o.x - from.x) * x + (o.z - from.z) * z) / (x*x + z*z || 1), 0.1, 1);
     risk = Math.max(risk, 1 - hyp(o.x - from.x - t*x, o.z - from.z - t*z) / 115);
   }
@@ -1416,7 +1418,7 @@ function keeperOutlet(p) {
   let best = null, score = -Infinity;
   for (const mate of players) {
     const forward = dir*(mate.x-p.x), range = dist(mate,p);
-    if (mate.team !== p.team || mate.isGK || forward < 95 || range > 940) continue;
+    if (mate.off || mate.fall || mate.team !== p.team || mate.isGK || forward < 95 || range > 940) continue;
     const risk = laneRisk(p,mate);
     if (risk > 0.48 || anyOpponentWithin(mate,125)) continue;
     const value = forward*0.42 - range*0.32 - risk*370;
@@ -1561,7 +1563,7 @@ function controlBall(dt = SIM_DT) {
 function nearestFieldToBall(team) {
   let best = null, best2 = null, bd = 1e9, bd2 = 1e9;
   for (const p of players) {
-    if (p.team !== team || p.isGK) continue;
+    if (p.off || p.fall || p.team !== team || p.isGK) continue;
     const d = dist(p, ball);
     if (d < bd) { bd2 = bd; best2 = best; bd = d; best = p; }
     else if (d < bd2) { bd2 = d; best2 = p; }
@@ -1602,7 +1604,7 @@ function aiWithBall(p, dt) {
   if (p.controlT > 0.22 && (underPressure || range < 285 || p.controlT > 0.95)) {
     let choice = null, best = underPressure ? -150 : 45;
     for (const mate of players) {
-      if (mate.team !== p.team || mate.isGK || mate === p) continue;
+      if (mate.off || mate.fall || mate.team !== p.team || mate.isGK || mate === p) continue;
       const d = dist(p, mate);
       if (d < 120 || d > 1050) continue;
       const gain = (mate.x - p.x) * dir;
@@ -1615,7 +1617,7 @@ function aiWithBall(p, dt) {
   // Набираем скорость в свободном коридоре и огибаем ближайшего защитника.
   let evade = 0;
   for (const o of players) {
-    if (o.team === p.team || o.isGK) continue;
+    if (o.off || o.fall || o.team === p.team || o.isGK) continue;
     const ahead = dir * (o.x - p.x), lateral = p.z - o.z;
     if (ahead > 0 && ahead < 235 && Math.abs(lateral) < 105)
       evade += (lateral >= 0 ? 1 : -1) * (105 - Math.abs(lateral)) * 1.6;
@@ -1704,7 +1706,7 @@ function interception(p, goal, dir) {
         b.h>111 || !inKeeperArea(p.team,b)) continue;
     const arrival = Math.max(0,dist(p,b)-24)/speed;
     if (arrival + (b.h>79 ? 0.16 : 0) > t) continue;
-    if (players.some(o => o.team !== p.team && dist(o,b) < SPEED*arrival-20)) return null;
+    if (players.some(o => !isFrozen(o) && o.team !== p.team && dist(o,b) < SPEED*arrival-20)) return null;
     return {x:b.x,z:b.z,h:b.h,t};
   }
   return null;
@@ -1860,7 +1862,7 @@ function pickActiveFor(team) {
     activeOf[team] = ball.owner; manualHoldOf[team] = 0; return;
   }
   const [n] = nearestFieldToBall(team);
-  if (!cur || cur.isGK || cur.team !== team) { activeOf[team] = n; return; }
+  if (!cur || cur.off || cur.fall || cur.isGK || cur.team !== team) { activeOf[team] = n; return; }
   // Игрок вручную выбрал игрока — не перехватываем управление автоматически.
   if (manualHoldOf[team] > 0) return;
   if (n && n !== cur && dist(n, ball) + 14 < dist(cur, ball)) activeOf[team] = n;
@@ -1870,7 +1872,7 @@ function pickActiveFor(team) {
 // Ручная смена управляемого игрока (кнопка «Смена»).
 function cycleActiveFor(team) {
   if (ball.owner && ball.owner.team === team) return; // владеем — смена не нужна
-  const field = players.filter((p) => p.team === team && !p.isGK);
+  const field = players.filter((p) => p.team === team && !p.isGK && !p.off && !p.fall);
   field.sort((a, b) => dist(a, ball) - dist(b, ball));
   if (!field.length) return;
   const idx = field.indexOf(activeOf[team]);
@@ -1907,6 +1909,7 @@ function separatePlayers() {
   for (let i = 0; i < players.length; i++) {
     for (let j = i + 1; j < players.length; j++) {
       const a = players[i], b = players[j];
+      if (a.off || b.off || a.fall || b.fall) continue;
       const dx = b.x - a.x, dz = b.z - a.z;
       const d = hyp(dx,dz);
       const duel = !celebrate && a.team!==b.team && !a.isGK && !b.isGK &&
@@ -1944,6 +1947,7 @@ function separatePlayers() {
    Голы / вбрасывание
    ========================================================================= */
 function kickoffReset(kickTeam) {
+  decision=null;
   actionQueue.length = 0;
   remote.queue.length = 0;
   manualHoldOf.fill(0);
@@ -1951,6 +1955,7 @@ function kickoffReset(kickTeam) {
     const target = openingPosition(p, kickTeam);
     p.x = target.x; p.z = target.z; p.vx = 0; p.vz = 0;
     p.dirx = p.team === 0 ? 1 : -1; p.dirz = 0;
+    p.fall=null; p.wall=0;
     p.tackle = null; p.brace = false; p.recover = p.contact = 0;
     p.stopping = false; p.turnRate = 0; p.strike = null; p.committed = false; p.blockT = 0; p.dive = null; p.holdT = 0; p.hands = false; p.reaction = 0; p.saveDelay = 0; p.kickT = p.parryT = p.throwT = 0;
   }
@@ -1958,7 +1963,9 @@ function kickoffReset(kickTeam) {
   ball.vx = 0; ball.vz = 0; ball.vh = 0; ball.owner = null; ball.cooldown = 0.25; ball.returnDelay = 0;
   ball.spin = 0; ball.receiver = null; ball.lastTouch = null; ball.backPassTeam = null;
   ball.lastTeam = kickTeam;
-  const starter = players.find(p => p.team === kickTeam && p.id % FORMATION.length === 3);
+  const starter = players.find(p => !p.off && p.team === kickTeam && p.id % FORMATION.length === 3)
+    || players.find(p => !p.off && p.team===kickTeam && !p.isGK);
+  starter.x=ball.x+(kickTeam ? 22 : -22); starter.z=ball.z;
   ball.shotTeam = null;
   ball.carrier = null;
   ball.owner = ball.lastTouch = starter;
@@ -2083,7 +2090,7 @@ function frame(ts) {
         else stepCelebrate(SIM_DT);
         if (netMode === "host") maybeSendSnapshot(SIM_DT);
       } else {
-        timeLeft -= SIM_DT;
+        if (!decision) timeLeft -= SIM_DT;
         if (timeLeft <= 0) { timeLeft = 0; updateClock(); endMatch(); }
         else step(SIM_DT);
       }
@@ -2130,7 +2137,7 @@ function finishStrike(p,dt) {
 function applyAction(a, team) {
   const p = activeOf[team];
   if (a === "switch" || a.type === "switch") { cycleActiveFor(team); return; }
-  if (p?.dive || (p?.hands && p.holdT < 0.28)) return;
+  if (p?.off || p?.fall || p?.dive || (p?.hands && p.holdT < 0.28)) return;
   if (a.type === "tackle" || a.type === "slide") doTackle(p,a.type==="slide");
   else if (p && !p.isGK && ["pass","lob","shoot"].includes(a.type)) prepareStrike(p,a.type,a.power);
   else if (a.type === "pass") doPass(p, a.power);
@@ -2139,6 +2146,7 @@ function applyAction(a, team) {
 }
 
 function step(dt) {
+  if (decision) { stepRestart(dt); return; }
   if (manualHoldOf[0] > 0) manualHoldOf[0] -= dt;
   if (manualHoldOf[1] > 0) manualHoldOf[1] -= dt;
   if (restartMsgT > 0) restartMsgT -= dt;
@@ -2172,6 +2180,8 @@ function step(dt) {
 
   // Ход всех игроков
   for (const p of players) {
+    if (p.fall) { advanceFall(p,dt); continue; }
+    if (p.wall>0) { p.wall-=dt; continue; }
     if (isFrozen(p)) { p.vx = 0; p.vz = 0; continue; }
     if (ball.owner === p && !p.controlT) p.shotChoice = nrand(F * 0.41 + p.id);
     p.controlT = ball.owner === p ? (p.controlT || 0) + dt : 0;
@@ -2208,17 +2218,20 @@ function step(dt) {
     else aiControl(p, dt);
   }
 
-  separatePlayers();
   // Мяч
   // Короткие шаги не дают сильному удару проскочить через руки за один кадр.
   const steps = Math.max(1, Math.ceil(dt * 120));
   for (let i = 0; !ball.owner && i < steps; i++) {
     updateFreeBall(dt / steps);
+    wallContact();
     if (keeperContact() || ball.x < 0 || ball.x > PITCH_L) break;
   }
   // После пересечения линии подбор уже не может отменить гол.
   if (!ball.owner && checkGoal()) return;
   for (const p of players) if (tackleContact(p)) break;
+  judgeDuels();
+  if (decision) return;
+  separatePlayers();
   resolvePossession(dt);
   if (ball.owner) controlBall(dt);
   else ball.carrier = null;
@@ -2304,8 +2317,9 @@ function maybeSendSnapshot(dt) {
       r1(p.runPhase), Math.round(Math.atan2(p.dirx,p.dirz)*1000)/1000,
       p.strike && !p.strike.chasing ? [p.strike.side,p.strike.left,p.strike.duration] : null,
       p.kickT>0 ? [p.kickSide,p.kickPower,p.kickX,p.kickZ,p.kickDX,p.kickDZ] : null,
-      p.tackle, p.brace, r1(p.contact)
+      p.tackle, p.brace, r1(p.contact), p.fall, p.off, p.yellow
     ]));
+  a.push(decision);
   Net.send({ t: "s", a });
 }
 
@@ -2340,7 +2354,11 @@ function applySnapshot(a) {
   const now = performance.now();
   const dtSnap = lastSnapAt ? (now - lastSnapAt) / 1000 : 0;
   lastSnapAt = now;
-  const kickoff = state !== "playing" && st === "playing";
+  const prior=decision;
+  // Последнее поле добавлено после массива поз полевых игроков.
+  decision=Array.isArray(a.at(-1)) ? null : a.at(-1) || null;
+  if (decision && (!prior || decision.ready!==prior.ready)) { MatchAudio.whistle(); resetCharge(); }
+  const kickoff = (state !== "playing" && st === "playing") || (decision?.ready && !prior?.ready);
   const good = !kickoff && dtSnap > 0.005 && dtSnap < 0.5;
   if (kickoff) {
     resetCamera();
@@ -2372,9 +2390,9 @@ function applySnapshot(a) {
       p.kickT = remaining;
       const pose = a[k+2]?.[p.id];
       if (pose) {
-        const [phase,yaw,wind,hit,tackle,brace,contact] = pose;
-        Object.assign(p,{tackle,brace,contact});
-        if (p!==active || kickoff || wind || tackle || brace) {
+        const [phase,yaw,wind,hit,tackle,brace,contact,fall,off,yellow] = pose;
+        Object.assign(p,{tackle,brace,contact,fall,off,yellow});
+        if (p!==active || kickoff || decision || fall || wind || tackle || brace) {
           p.dirx = Math.sin(yaw); p.dirz = Math.cos(yaw);
           p.netPhase = phase;
           if (kickoff) p.runPhase = phase;
@@ -2385,7 +2403,7 @@ function applySnapshot(a) {
     }
     const totals = a[k + 1];
     if (totals) for (let i = 0; i < 2; i++) {
-      for (const key of ["shots", "passes", "saves"]) stats[i][key] = Number(totals[i][key]) || 0;
+      for (const key of ["shots", "passes", "saves", "fouls", "yellow", "red"]) stats[i][key] = Number(totals[i][key]) || 0;
     }
   }
   if (st !== state) setStateFromNet(st);
@@ -2406,7 +2424,7 @@ function smoothToTargets(dt) {
     p.evx = (p.evx || 0) * decay; p.evz = (p.evz || 0) * decay;
     p.tx += p.evx * dt; p.tz += p.evz * dt;
 
-    if (p === own && !p.hands && !p.dive && !p.tackle && !p.brace) {
+    if (!decision && !p.fall && p === own && !p.hands && !p.dive && !p.tackle && !p.brace) {
       // Свой игрок уже сдвинут локально — только гасим расхождение с хостом.
       const err = hyp(p.tx - p.x, p.tz - p.z);
       const kk = err > 140 ? 1 : Math.min(1, 3 * dt); // сильно разошлись — притянуть сразу
@@ -2462,7 +2480,7 @@ function guestFrame(dt) {
   }
   // Предсказание: свой игрок реагирует на джойстик сразу, не дожидаясь хоста.
   const own = activeOf[myTeam];
-  if (own && !own.hands && !own.dive && !own.tackle && !own.brace && state === "playing") {
+  if (!decision && own && !own.fall && !own.hands && !own.dive && !own.tackle && !own.brace && state === "playing") {
     const v = inputVector();
     if (own.strike) moveActor(own,own.dirx,own.dirz,hyp(own.vx,own.vz),dt);
     else moveActor(own,v.x,v.z,sprintHeld() ? SPRINT : SPEED,dt);
@@ -2559,7 +2577,7 @@ function drawRadar() {
     g.strokeStyle = outline; g.stroke();
   }
   for (const p of players)
-    dot(p, p === active ? 9 : 6, p === active ? "#d3ff50" : p.team ? "#ff6559" : "#51aaff", "#001521");
+    if (!p.off) dot(p, p === active ? 9 : 6, p === active ? "#d3ff50" : p.team ? "#ff6559" : "#51aaff", "#001521");
   dot(ball, 5, "#fff", "#001521");
 }
 
@@ -2609,6 +2627,7 @@ function draw(dt) {
 // DOM-оверлеи поверх 3D: подписи интро и гола.
 let _lastBig = "";
 function updateOverlays() {
+  showDecision();
   let bigText = "", bigCls = "", subText = "";
   const intro = state === "intro";
   document.body.classList.toggle("walk-on", intro);
@@ -2846,7 +2865,8 @@ window.addEventListener("keydown", (e) => {
 
 function beginMatch() {
   accumulator = 0;
-  for (const team of stats) team.shots = team.passes = team.saves = 0;
+  for (const team of stats) for (const key of Object.keys(team)) team[key]=0;
+  for (const p of players) { p.yellow=0; p.off=false; }
   scoreYou = 0; scoreCpu = 0; timeLeft = MATCH_SECONDS; celebrate = 0; F = 0;
   goalAt = null; scorer = null; netHits = [];
   if (el.howto) el.howto.hidden = true;
@@ -2870,7 +2890,7 @@ function beginMatch() {
 }
 
 function endMatch() {
-  state = "over";
+  state = "over"; decision=null;
   if (netMode === "host") maybeSendSnapshot(1);
   document.body.classList.remove("playing");
   resetCharge();
@@ -2883,8 +2903,9 @@ function showResult() {
   MatchAudio.stop();
   const mine = myTeam === 0 ? scoreYou : scoreCpu;
   const theirs = myTeam === 0 ? scoreCpu : scoreYou;
-  const title = mine > theirs ? "Победа" : mine < theirs ? "Поражение" : "Ничья";
-  const rows = [["shots", "Удары"], ["passes", "Передачи"], ["saves", "Сейвы"]];
+  const title = stats[myTeam].red>=3 ? "Техническое поражение" : stats[1-myTeam].red>=3 ?
+    "Техническая победа" : mine > theirs ? "Победа" : mine < theirs ? "Поражение" : "Ничья";
+  const rows = [["shots", "Удары"], ["passes", "Передачи"], ["saves", "Сейвы"], ["fouls","Фолы"], ["yellow","Жёлтые"], ["red","Красные"]];
   el.overlayText.innerHTML = `
     <strong class="final-score">${mine} : ${theirs}</strong>
     <span class="result-title">${title}</span>
