@@ -68,7 +68,7 @@
   q.x=p.x; q.z=p.z-28; q.vz=220;
   judgeDuels();
   check(!decision,"legal shoulder");
-  q.x=p.x-28; q.z=p.z; q.vx=290;
+  q.x=p.x-28; q.z=p.z; q.vx=290; q.vz=0; q.dirx=1; q.dirz=0;
   judgeDuels();
   check(decision && !decision.card && p.fall,"push in back");
   beginMatch(); beginPlay();

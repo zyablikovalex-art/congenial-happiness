@@ -3,7 +3,7 @@
 /* Версия сборки. Увеличивается на каждый релиз и показывается в углу меню.
    Держать её и CACHE в sw.js одним и тем же числом: по нему же обновляется
    офлайновый кэш, иначе игрок увидит новый номер поверх старых файлов. */
-const APP_VERSION = 74;
+const APP_VERSION = 75;
 
 /* =========================================================================
    Футбол 5 на 5 — 3D (Three.js), альбомная ориентация.
@@ -79,6 +79,8 @@ const GK_DIVE_TIME = 0.5;    // сколько длится сам бросок
 const GK_GETUP_TIME = 0.55;  // и сколько вратарь поднимается после него
 let ACCEL = PHYSICS.ACCEL;
 let CTRL_R = PHYSICS.CTRL_R;
+let RECEIVE_ASSIST_R = PHYSICS.RECEIVE_ASSIST_R;
+let RECEIVE_ASSIST_SPEED = PHYSICS.RECEIVE_ASSIST_SPEED;
 let TACKLE_R = PHYSICS.TACKLE_R;
 let TACKLE_STEAL_R = PHYSICS.TACKLE_STEAL_R;
 let STEAL_RATE = PHYSICS.STEAL_RATE;
@@ -378,6 +380,8 @@ const PHYS_GROUPS = [
   ]},
   { title: "Борьба за мяч", items: [
     { k: "CTRL_R", label: "Радиус подбора", min: 10, max: 70, step: 1, get: () => CTRL_R, set: (v) => CTRL_R = v },
+    { k: "RECEIVE_ASSIST_R", label: "Дистанция помощи при приёме", min: 0, max: 90, step: 1, get: () => RECEIVE_ASSIST_R, set: (v) => RECEIVE_ASSIST_R = v },
+    { k: "RECEIVE_ASSIST_SPEED", label: "Скорость доводки при приёме", min: 0, max: 150, step: 5, get: () => RECEIVE_ASSIST_SPEED, set: (v) => RECEIVE_ASSIST_SPEED = v },
     { k: "TACKLE_STEAL_R", label: "Радиус моего отбора", min: 15, max: 120, step: 1, get: () => TACKLE_STEAL_R, set: (v) => TACKLE_STEAL_R = v },
     { k: "TACKLE_R", label: "Радиус отбора ИИ", min: 10, max: 70, step: 1, get: () => TACKLE_R, set: (v) => TACKLE_R = v },
     { k: "STEAL_RATE", label: "Частота отбора ИИ, 1/с", min: 0, max: 8, step: 0.1, get: () => STEAL_RATE, set: (v) => STEAL_RATE = v },
@@ -1892,17 +1896,41 @@ function sprintFor(p) {
   return false;
 }
 
+// Небольшая доводка корпуса под входящий свободный мяч. Мяч и его
+// траектория остаются физическими: не увеличиваем радиус владения.
+function assistReceive(p,v,dt) {
+  if (ball.owner || ball.shotTeam!=null || p.isGK || isFrozen(p) ||
+      p.tackle || p.strike || p.recover>0 || ball.h>24 ||
+      (p===ball.lastTouch && ball.returnDelay>0)) return;
+  const dx=ball.x-p.x, dz=ball.z-p.z, d=hyp(dx,dz);
+  if (d>=RECEIVE_ASSIST_R || d<1 || hyp(ball.vx,ball.vz)<80) return;
+  // Помогаем только мячу, который действительно приближается.
+  if (dx*ball.vx+dz*ball.vz>=0) return;
+  const vx=ball.vx-p.vx, vz=ball.vz-p.vz;
+  const vv=vx*vx+vz*vz;
+  if (vv<1 || dx*vx+dz*vz>=0) return;
+  const t=-(dx*vx+dz*vz)/vv;
+  if (t>.22) return;
+  const miss=hyp(dx+vx*t,dz+vz*t);
+  if (miss>CTRL_R+12) return;
+  // Смотрим чуть раньше точки встречи: короткий шаг, а не телепорт.
+  const x=dx+vx*t*.72, z=dz+vz*t*.72, gap=hyp(x,z);
+  if (gap<1 || v.x*x+v.z*z<-.2*gap) return;
+  const step=Math.min(gap,RECEIVE_ASSIST_SPEED*dt);
+  p.x+=x/gap*step; p.z+=z/gap*step;
+  clampInsideBoards(p,PLR_R);
+  if (hyp(p.vx,p.vz)<10 && step>0) {
+    turnRunner(p,x/gap,z/gap,dt);
+    advanceStride(p,step/dt,dt);
+  }
+}
+
 function userMove(p, dt) {
   const v = inputVectorFor(p);
-  // Адресат продолжает движение под пас, пока пользователь не вмешался.
-  if (!ball.owner && ball.receiver === p && !v.x && !v.z) {
-    const lead = Math.min(0.35, dist(p,ball) / (hyp(ball.vx,ball.vz) + SPEED));
-    moveTo(p, ball.x + ball.vx*lead, ball.z + ball.vz*lead, SPEED, dt);
-    return;
-  }
   if (p.brace) { shieldMove(p,v,dt); return; }
   const speed = sprintFor(p) ? SPRINT : SPEED;
   moveActor(p, v.x, v.z, speed, dt);
+  assistReceive(p,v,dt);
 }
 
 function separatePlayers() {

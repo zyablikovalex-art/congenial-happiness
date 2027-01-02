@@ -65,7 +65,6 @@ function judgeDuels() {
       const push=p.vx*nx+p.vz*nz;
       const closing=push-q.vx*nx-q.vz*nz;
       const behind=nx*q.dirx+nz*q.dirz>.53;
-      const side=Math.abs(nx*q.dirz-nz*q.dirx);
       const near=dist(q,ball)<125 || q===ball.lastTouch && ball.returnDelay>0;
       if (a) {
         const front=dx*p.dirx+dz*p.dirz;
@@ -74,28 +73,31 @@ function judgeDuels() {
             (!a.slide && (!near || closing<75)) || (closing<10 && d>31)) continue;
         a.judged=true;
         const impact=Math.max(push,closing*.60,0);
+        if (a.slide && impact<100) break;
         const dangerous=a.slide && behind && a.speed>392 && impact>245;
         if (a.hit && !dangerous) {
           if (a.slide && impact>200) knockDown(q,nx,nz,impact,true);
           break;
         }
-        if (!a.slide && !behind && push<100) break;
-        const reckless=a.slide ? behind || impact>250 || !near : behind && closing>185;
+        // Обычный отбор ногой — не фол за одно лишь пересечение зон.
+        // Нужны контакт с корпусом, ощутимый толчок и отсутствие игры в мяч.
+        if (!a.slide && (d>PLR_R*1.94 || push<150 || closing<160 ||
+            (!behind && impact<230))) break;
+        const reckless=a.slide ? behind || impact>250 || !near : behind && closing>260;
         const severity=dangerous ? 2 : reckless ? 1 : 0;
         callFoul(p,q,severity);
         if (a.slide || impact>150) knockDown(q,nx,nz,impact,true);
         return;
       }
-      if (!near || q!==ball.owner || d>PLR_R*1.94 || push<170 || closing<185) continue;
-      // Равная борьба плечом разрешена. Толчок в спину и таран на спринте — фол.
-      if ((behind && push>205) || (push>300 && closing>290 && side<.85)) {
-        callFoul(p,q,push>330 || closing>420 ? 1 : 0);
+      if (!near || q!==ball.owner || d>PLR_R*1.94) continue;
+      // При обычном беге и борьбе плечом работает только физика контакта.
+      // Свисток — за сильный направленный толчок строго в спину, не за
+      // встречное столкновение и не за касание плечом.
+      const rear=nx*q.dirx+nz*q.dirz>.82;
+      const directed=p.dirx*nx+p.dirz*nz>.72;
+      if (rear && directed && push>275 && closing>260) {
+        callFoul(p,q,push>345 && closing>340 ? 1 : 0);
         knockDown(q,nx,nz,closing,false);
-        return;
-      }
-      if (side>.85 && closing>265 && !q.brace && hyp(q.vx,q.vz)>145) {
-        knockDown(q,nx,nz,closing,false);
-        ball.owner=ball.carrier=null; ball.cooldown=.07;
         return;
       }
     }
